@@ -1,4 +1,4 @@
-# Downscaled Soil Moisture Agricultural Drought Index (dSMADI)
+# Downscaled soil moisture agricultural drought index (dSMADI) through spatiotemporal fusion
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Status](https://img.shields.io/badge/Status-Scaffold-informational)](#repository-structure)
@@ -19,7 +19,7 @@
 
 This repository is structured to support reproducible research for "Assessing how spatiotemporal fusion enables an agricultural drought index to represent ecosystem evaporative stress dynamics at continent-to-field scales" ([Yu et al., 2026](#how-to-cite)). The study investigates how a modified Soil Moisture Agricultural Drought Index (SMADI) can be translated into a downscaled product (`dSMADI`) that links continental drought monitoring with field-scale ecosystem evaporative stress dynamics across Australia.
 
-At this stage, the repository is a documentation-first scaffold modelled on `OzNet_AOA`. The README and directory layout define the intended workflow, while scripts, figures, and ancillary assets are represented with placeholders until the implementation is added.
+At this stage, the repository is a documentation-first scaffold. The README and directory layout define the intended workflow, while scripts, figures, and ancillary assets are represented with placeholders until the implementation is added.
 
 ## Repository structure
 
@@ -93,7 +93,7 @@ Current status:
 ## How to cite
 
 ```bibtex
-@article{Yu2026_dSMADI_preprint,
+@article{Yu2026_dSMADI_ESSOAr,
   author = {Yi Yu and Tim R. McVicar and Thomas G. Van Niel and Luigi J. Renzullo and Siyuan Tian and Brendan P. Malone and Jian Peng and Patrick Filippi and Thomas F. A. Bishop},
   title = {Assessing how spatiotemporal fusion enables an agricultural drought index to represent ecosystem evaporative stress dynamics at continent-to-field scales},
   journal = {ESS Open Archive},
