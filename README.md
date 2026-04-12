@@ -41,7 +41,7 @@ dSMADI/
 
 Remote-sensing drought indices are widely used for agricultural drought monitoring, but coarse spatial resolution can obscure within-field stress heterogeneity. The dSMADI study addresses this by combining climatology-removed soil moisture, land surface temperature, and lagged vegetation information, then using spatiotemporal fusion to produce a 100 m weekly drought index that can be compared with ecosystem evaporative stress observations.
 
-According to the preprint, the workflow spans continental-to-field scales across Australia during 2016-2023 and focuses on four linked objectives: baseline SMADI generation, downscaling through fusion, evaluation against independent stress observations, and variance decomposition of component contributions.
+The workflow spans continental-to-field scales across Australia during 2016-2023 and focuses on four linked objectives: baseline SMADI generation, downscaling through fusion, evaluation against independent stress observations, and variance decomposition of component contributions.
 
 ## SMADI design
 
