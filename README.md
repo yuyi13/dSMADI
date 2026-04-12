@@ -1,8 +1,9 @@
-# Downscaled soil moisture agricultural drought index (dSMADI) through spatiotemporal fusion
+# A downscaled soil moisture agricultural drought index (dSMADI) through spatiotemporal fusion
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![R 4.3.1](https://img.shields.io/badge/R-4.3.1-276DC3?style=flat&logo=R&logoColor=white)](https://www.r-project.org/)
 [![Status](https://img.shields.io/badge/Status-Scaffold-informational)](#repository-structure)
-[![Preprint](https://img.shields.io/badge/Preprint-ESSOAr-0A70A3?style=flat)](https://doi.org/10.22541/essoar.15001424/v1)
+[![Preprint](https://img.shields.io/badge/Preprint-ESSOAr-76AFC6?style=flat)](https://doi.org/10.22541/essoar.15001424/v1)
 
 ## Contents
 
