@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Script: plot_full_region_monthly_dsmadi.pbs
+# Objective: Render one four-year full-region monthly dSMADI diagnostic figure and coverage table.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-08-24
+# Last updated: 2026-08-25
+# Inputs: SITE_ID, START_YEAR, END_YEAR, and daily MODIS dSMADI GeoTIFFs under scratch/os22.
+# Outputs: One PNG/PDF monthly diagnostic figure, one coverage CSV, and one PBS log.
+# Usage: qsub -v "SITE_ID=CH-Oe2,START_YEAR=2016,END_YEAR=2019" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/plot_full_region_monthly_dsmadi.pbs
+# Requirements: PBS Pro, R 4.5.0 with terra and pals, gdata/ym05, and scratch/os22
+#PBS -P yx97
+#PBS -q express
+#PBS -l ncpus=1
+#PBS -l mem=16GB
+#PBS -l walltime=02:00:00
+#PBS -l jobfs=20GB
+#PBS -l storage=gdata/ym05+scratch/os22
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${SITE_ID:?Set SITE_ID to CH-Oe2 or US-Mo3}"
+: "${START_YEAR:?Set START_YEAR}"
+: "${END_YEAR:?Set END_YEAR}"
+
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+RSCRIPT="/apps/R/4.5.0/bin/Rscript"
+export R_LIBS_USER="${R_LIBS_USER:-/home/603/yy4778/R/x86_64-pc-linux-gnu-library/4.5}"
+export TMPDIR="${PBS_JOBFS}"
+
+"${RSCRIPT}" \
+  "/g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/global_transferability/fig_full_region_monthly_dsmadi.R" \
+  --site "${SITE_ID}" \
+  --start-year "${START_YEAR}" \
+  --end-year "${END_YEAR}"

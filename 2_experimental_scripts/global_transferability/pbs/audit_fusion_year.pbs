@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Script: audit_fusion_year.pbs
+# Objective: Gate the next fusion year on complete inventories and output files from all nine current-year array cases.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-27
+# Last updated: 2026-08-25
+# Inputs: FUSION_YEAR and the corresponding completed yearly fusion array outputs.
+# Outputs: A yearly JSON audit and PBS logs under the global logs directory.
+# Usage: qsub -v "FUSION_YEAR=2019" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/audit_fusion_year.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q normal
+#PBS -l ncpus=1
+#PBS -l mem=2GB
+#PBS -l walltime=01:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${FUSION_YEAR:?Set FUSION_YEAR to a year from 2015 through 2024}"
+
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+
+"${PYTHON}" "${ROOT}/15_audit_fusion_year.py" --year "${FUSION_YEAR}"

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Script: test_landsat_restart.pbs
+# Objective: Gate the Landsat restart graph on the complete Python regression suite.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-26
+# Last updated: 2026-08-25
+# Inputs: Corrected global workflow source and Python tests.
+# Outputs: Pytest result and PBS log under the global code logs directory.
+# Usage: qsub /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/test_landsat_restart.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97
+#PBS -P yx97
+#PBS -q normal
+#PBS -l ncpus=4
+#PBS -l mem=16GB
+#PBS -l walltime=02:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+
+cd "${ROOT}"
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 NUMBA_NUM_THREADS=4 \
+  "${PYTHON}" -m pytest -q tests

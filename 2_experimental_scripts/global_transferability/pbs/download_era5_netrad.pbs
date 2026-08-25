@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Script: download_era5_netrad.pbs
+# Objective: Extract one buffered year of ERA5-Land net radiation for one tower site per PBS array element.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-26
+# Last updated: 2026-08-25
+# Inputs: SITE_ID, optional GEE_PROJECT, authenticated Earth Engine credentials, and PBS_ARRAY_INDEX 1-10.
+# Outputs: Yearly ERA5-Land point tables, raw inventories, and PBS logs under /g/data/ym05/agri_drought/global_transferability/logs.
+# Usage: qsub -v "SITE_ID=CH-Oe2" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/download_era5_netrad.pbs
+# Requirements: PBS Pro, Python geo_env, authenticated Earth Engine account, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q copyq
+#PBS -l ncpus=1
+#PBS -l mem=4GB
+#PBS -l walltime=04:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -J 1-10%1
+#PBS -r y
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${SITE_ID:?Set SITE_ID to CH-Oe2, US-Mo3, or CN-Dmn}"
+: "${PBS_ARRAY_INDEX:?This wrapper must run as a 1-10 PBS array}"
+
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+SCRIPT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/02_download_era5_netrad.py"
+YEAR=$((2014 + PBS_ARRAY_INDEX))
+GEE_PROJECT="${GEE_PROJECT:-yiyu-research}"
+
+"${PYTHON}" "${SCRIPT}" \
+  --site-id "${SITE_ID}" \
+  --year "${YEAR}" \
+  --gee-project "${GEE_PROJECT}"

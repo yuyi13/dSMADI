@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Script: gapfill_array.pbs
+# Objective: Map batched PBS array indices to every required site and full-buffer fusion-support series.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-26
+# Last updated: 2026-08-25
+# Inputs: PBS_ARRAY_INDEX, optional GAPFILL_OFFSET, complete prepared inputs, and optional PRINT_MAPPING.
+# Outputs: Full-buffer gap-filled rasters, masks, inventories, and PBS logs under /g/data/ym05/agri_drought/global_transferability/logs.
+# Usage: qsub -J "1-5%1" -v "GAPFILL_OFFSET=0" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/gapfill_array.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q normal
+#PBS -l ncpus=8
+#PBS -l mem=64GB
+#PBS -l walltime=24:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -r y
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${PBS_ARRAY_INDEX:?Submit this wrapper as a PBS array}"
+
+: "${GAPFILL_OFFSET:=0}"
+
+if [[ ! "${PBS_ARRAY_INDEX}" =~ ^[0-9]+$ ]] ||
+  [[ ! "${GAPFILL_OFFSET}" =~ ^[0-9]+$ ]]; then
+  echo "PBS_ARRAY_INDEX and GAPFILL_OFFSET must be non-negative integers." >&2
+  exit 2
+fi
+
+logical_index=$((PBS_ARRAY_INDEX + GAPFILL_OFFSET))
+if (( logical_index < 1 || logical_index > 15 )); then
+  echo "PBS_ARRAY_INDEX + GAPFILL_OFFSET must be between 1 and 15." >&2
+  exit 2
+fi
+
+SITES=("CH-Oe2" "US-Mo3" "CN-Dmn")
+SERIES_NAMES=(
+  "modis_lst"
+  "modis_ndvi"
+  "viirs_ndvi"
+  "landsat_lst"
+  "landsat_ndvi"
+)
+
+zero_based=$((logical_index - 1))
+site_index=$((zero_based % 3))
+series_index=$((zero_based / 3))
+SITE_ID="${SITES[site_index]}"
+SERIES_NAME="${SERIES_NAMES[series_index]}"
+
+echo "Array ${PBS_ARRAY_INDEX}, logical ${logical_index}: SITE_ID=${SITE_ID}, SERIES=${SERIES_NAME}"
+
+if [[ "${PRINT_MAPPING:-false}" == "true" ]]; then
+  exit 0
+fi
+
+SITE_ID="${SITE_ID}" SERIES="${SERIES_NAME}" \
+  bash /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/gapfill_site.pbs

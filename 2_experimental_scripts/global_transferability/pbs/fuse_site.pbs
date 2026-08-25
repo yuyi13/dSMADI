@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Script: fuse_site.pbs
+# Objective: Run maintained Python ubESTARFM for one site, target, and interval after full-buffer gap filling.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-06-20
+# Last updated: 2026-08-25
+# Inputs: SITE_ID, NDVI_SOURCE, FUSION_TARGET, optional OVERWRITE, date bounds, and complete full-buffer gap-fill inventories.
+# Outputs: Model caches, daily gap-filled and masked fused rasters, inventories, and PBS logs.
+# Usage: qsub -v "SITE_ID=US-Mo3,NDVI_SOURCE=modis,FUSION_TARGET=both" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/fuse_site.pbs
+# Requirements: PBS Pro, Python geo_env, local ubESTARFM source, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q express
+#PBS -l ncpus=25
+#PBS -l mem=32GB
+#PBS -l walltime=04:30:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${SITE_ID:?Set SITE_ID to CH-Oe2, US-Mo3, or CN-Dmn}"
+: "${NDVI_SOURCE:?Set NDVI_SOURCE to modis or viirs}"
+: "${FUSION_TARGET:?Set FUSION_TARGET to lst, ndvi, or both}"
+
+if [[ "${NDVI_SOURCE}" != "modis" && "${NDVI_SOURCE}" != "viirs" ]]; then
+  echo "NDVI_SOURCE must be modis or viirs" >&2
+  exit 2
+fi
+if [[ "${FUSION_TARGET}" != "lst" && "${FUSION_TARGET}" != "ndvi" && "${FUSION_TARGET}" != "both" ]]; then
+  echo "FUSION_TARGET must be lst, ndvi, or both" >&2
+  exit 2
+fi
+
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+START_DATE="${START_DATE:-2015-08-01}"
+END_DATE="${END_DATE:-2024-03-31}"
+TARGET_BATCH_SIZE="${TARGET_BATCH_SIZE:-16}"
+EXTRA_ARGS=()
+if [[ "${OVERWRITE:-false}" == "true" ]]; then
+  EXTRA_ARGS+=(--overwrite)
+fi
+export PYTHONPATH="/g/data/ym05/github/yuyi13/ubESTARFM/python/src${PYTHONPATH:+:${PYTHONPATH}}"
+export NUMBA_CACHE_DIR="${NUMBA_CACHE_DIR:-/scratch/os22/yy4778/agri_drought/numba_cache}"
+mkdir -p "${NUMBA_CACHE_DIR}"
+
+require_full_gapfill() {
+  local series="$1"
+  local path="/scratch/os22/yy4778/agri_drought/global/inventory/gapfill/${series}_${SITE_ID}_20150801_20240331.csv"
+  if [[ ! -s "${path}" ]]; then
+    echo "Missing full-buffer gap-fill inventory: ${path}" >&2
+    echo "Submit pbs/gapfill_site.pbs for this site and series first." >&2
+    exit 2
+  fi
+}
+
+if [[ "${FUSION_TARGET}" == "lst" || "${FUSION_TARGET}" == "both" ]]; then
+  require_full_gapfill "modis_lst"
+  require_full_gapfill "landsat_lst"
+
+  "${PYTHON}" "${ROOT}/07_fuse.py" \
+    --site-id "${SITE_ID}" \
+    --target lst \
+    --start-date "${START_DATE}" \
+    --end-date "${END_DATE}" \
+    --workers "${PBS_NCPUS}" \
+    --target-batch-size "${TARGET_BATCH_SIZE}" \
+    "${EXTRA_ARGS[@]}"
+fi
+
+if [[ "${FUSION_TARGET}" == "ndvi" || "${FUSION_TARGET}" == "both" ]]; then
+  MODERATE_SERIES="${NDVI_SOURCE}_ndvi"
+  require_full_gapfill "${MODERATE_SERIES}"
+  require_full_gapfill "landsat_ndvi"
+
+  "${PYTHON}" "${ROOT}/07_fuse.py" \
+    --site-id "${SITE_ID}" \
+    --target ndvi \
+    --ndvi-source "${NDVI_SOURCE}" \
+    --start-date "${START_DATE}" \
+    --end-date "${END_DATE}" \
+    --workers "${PBS_NCPUS}" \
+    --target-batch-size "${TARGET_BATCH_SIZE}" \
+    "${EXTRA_ARGS[@]}"
+fi

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Script: fusion_year_array.pbs
+# Objective: Map one scheduler-safe yearly array onto all site and fusion target/source cases.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-27
+# Last updated: 2026-08-25
+# Inputs: PBS_ARRAY_INDEX, FUSION_YEAR, accepted full-buffer gap-fill inputs, and optional PRINT_MAPPING.
+# Outputs: Year-specific fusion rasters, model caches, inventories, and PBS logs under the global logs directory.
+# Usage: qsub -J "1-9%3" -v "FUSION_YEAR=2019" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/fusion_year_array.pbs
+# Requirements: PBS Pro, Bash, Python geo_env, local ubESTARFM, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q normal
+#PBS -l ncpus=25
+#PBS -l mem=64GB
+#PBS -l walltime=24:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -r y
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${PBS_ARRAY_INDEX:?Submit this wrapper as a PBS array}"
+: "${FUSION_YEAR:?Set FUSION_YEAR to a year from 2015 through 2024}"
+
+if [[ ! "${PBS_ARRAY_INDEX}" =~ ^[0-9]+$ ]] ||
+  (( PBS_ARRAY_INDEX < 1 || PBS_ARRAY_INDEX > 9 )); then
+  echo "PBS_ARRAY_INDEX must be an integer from 1 through 9." >&2
+  exit 2
+fi
+if [[ ! "${FUSION_YEAR}" =~ ^[0-9]{4}$ ]] ||
+  (( FUSION_YEAR < 2015 || FUSION_YEAR > 2024 )); then
+  echo "FUSION_YEAR must be an integer from 2015 through 2024." >&2
+  exit 2
+fi
+
+SITES=("CH-Oe2" "US-Mo3" "CN-Dmn")
+
+if (( PBS_ARRAY_INDEX <= 3 )); then
+  site_index=$((PBS_ARRAY_INDEX - 1))
+  FUSION_TARGET="lst"
+  NDVI_SOURCE="modis"
+elif (( PBS_ARRAY_INDEX <= 6 )); then
+  site_index=$((PBS_ARRAY_INDEX - 4))
+  FUSION_TARGET="ndvi"
+  NDVI_SOURCE="modis"
+else
+  site_index=$((PBS_ARRAY_INDEX - 7))
+  FUSION_TARGET="ndvi"
+  NDVI_SOURCE="viirs"
+fi
+SITE_ID="${SITES[site_index]}"
+
+START_DATE="${FUSION_YEAR}-01-01"
+END_DATE="${FUSION_YEAR}-12-31"
+if [[ "${FUSION_YEAR}" == "2015" ]]; then
+  START_DATE="2015-08-01"
+fi
+if [[ "${FUSION_YEAR}" == "2024" ]]; then
+  END_DATE="2024-03-31"
+fi
+
+echo \
+  "Array ${PBS_ARRAY_INDEX}: YEAR=${FUSION_YEAR}, SITE_ID=${SITE_ID}," \
+  "TARGET=${FUSION_TARGET}, NDVI_SOURCE=${NDVI_SOURCE}," \
+  "START_DATE=${START_DATE}, END_DATE=${END_DATE}"
+
+if [[ "${PRINT_MAPPING:-false}" == "true" ]]; then
+  exit 0
+fi
+
+SITE_ID="${SITE_ID}" \
+NDVI_SOURCE="${NDVI_SOURCE}" \
+FUSION_TARGET="${FUSION_TARGET}" \
+START_DATE="${START_DATE}" \
+END_DATE="${END_DATE}" \
+  bash /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/fuse_site.pbs

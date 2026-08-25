@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Script: audit_raw.pbs
+# Objective: Gate downstream preparation on an exact full raw-data audit.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-26
+# Last updated: 2026-08-25
+# Inputs: Completed raw-product inventories and files under the configured global scratch root.
+# Outputs: Consolidated raw inventory, raw summary, exit status, and PBS logs under /g/data/ym05/agri_drought/global_transferability/logs.
+# Usage: qsub /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/audit_raw.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q normal
+#PBS -l ncpus=1
+#PBS -l mem=8GB
+#PBS -l walltime=01:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+SCRIPT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/03_audit_raw.py"
+
+"${PYTHON}" "${SCRIPT}" --stage full

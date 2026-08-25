@@ -1,0 +1,140 @@
+dates:
+  download_start: 2015-08-01
+  download_end: 2024-03-31
+  analysis_start: 2016-01-01
+  analysis_end: 2023-12-31
+  vci_lag_days: 14
+
+paths:
+  code_root: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability
+  scratch_root: /scratch/os22/yy4778/agri_drought/global
+  result_root: /g/data/ym05/agri_drought/global_transferability
+  figure_root: /g/data/ym05/agri_drought/figures/global_transferability
+  source_site_csv: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/landsat9_ndvi_final_three_sites_metadata.csv
+  normalized_site_csv: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/config/sites_normalized.csv
+  emissivity_root: /g/data/yx97/EO_collections/UW-Madison/BaselineFitEmis/broadband/monthly
+  ubestarfm_repo: /g/data/ym05/github/yuyi13/ubESTARFM
+  ubestarfm_python_src: /g/data/ym05/github/yuyi13/ubESTARFM/python/src
+  python: /g/data/yx97/softwares/geo_env/bin/python
+  rscript: /apps/R/4.5.0/bin/Rscript
+  uv: /home/603/yy4778/.local/bin/uv
+
+earth_engine:
+  project: yiyu-research
+  max_direct_bytes: 33554432
+  safety_fraction: 0.75
+  max_grid_dimension: 10000
+  retries: 5
+  concurrent_downloaders: 3
+
+grids:
+  moderate_resolution_degrees: 0.05
+  fusion_resolution_degrees: 0.001
+  ndvi_intermediate_resolution_degrees: 0.005
+  lst_intermediate_resolution_degrees: 0.01
+  smap_intermediate_resolution_degrees: 0.1
+
+products:
+  modis_lst: MODIS/061/MOD21A1D
+  modis_ndvi: MODIS/061/MCD43A4
+  viirs_ndvi: NASA/VIIRS/002/VNP43IA4
+  smap: NASA/SMAP/SPL4SMGP/008
+  era5_netrad: ECMWF/ERA5_LAND/HOURLY
+  landsat8: LANDSAT/LC08/C02/T1_L2
+  landsat9: LANDSAT/LC09/C02/T1_L2
+
+quality_policies:
+  mcd43a4_mandatory_qa: full_and_magnitude_inversions
+  mcd43a4_snow: retained_acknowledged_for_manuscript_discussion
+  vnp43ia4_mandatory_qa: full_and_magnitude_inversions
+  vnp43ia4_snow: retained_acknowledged_for_manuscript_discussion
+
+landsat:
+  target_wrs:
+    US-Mo3:
+      path: 25
+      row: 33
+    CH-Oe2:
+      path: 195
+      row: 27
+    CN-Dmn:
+      path: 133
+      row: 33
+  archive_selection_expectations:
+    US-Mo3:
+      total: 1223
+      selected: 206
+      excluded: 1017
+    CH-Oe2:
+      total: 1230
+      selected: 201
+      excluded: 1029
+    CN-Dmn:
+      total: 953
+      selected: 235
+      excluded: 718
+
+era5_netrad:
+  scale_m: 11132
+  interval_seconds: 3600
+  solar_band: surface_net_solar_radiation_hourly
+  thermal_band: surface_net_thermal_radiation_hourly
+  timestamp_semantics: interval_end
+
+fusion:
+  default_ndvi_source: modis
+  engine: python
+  method: zero_bias
+  window_radius: 25
+  patch_size: 200
+  workers: 25
+  target_batch_size: 16
+  block_size: 256
+  lst_min: 250
+  lst_max: 350
+  ndvi_min: -1
+  ndvi_max: 1
+  clear_fraction_min: 0.80
+  sg:
+    polynomial_order: 2
+    # Retained VIIRS NDVI support contract.
+    daily_window_days: 17
+    daily_half_window_days: 8
+    daily_min_valid: 5
+    landsat_window_scenes: 5
+    landsat_half_window_scenes: 2
+    landsat_min_valid: 3
+    # MODIS continuity rebuild contracts.
+    modis_lst_window_days: 31
+    modis_lst_half_window_days: 15
+    modis_lst_min_valid: 5
+    modis_ndvi_window_days: 31
+    modis_ndvi_half_window_days: 15
+    modis_ndvi_min_valid: 5
+    landsat_lst_window_days: 91
+    landsat_lst_half_window_days: 45
+    landsat_lst_min_valid: 3
+    landsat_ndvi_window_days: 91
+    landsat_ndvi_half_window_days: 45
+    landsat_ndvi_min_valid: 3
+    require_both_sides: true
+
+indices:
+  highres_fusion_variant: gapfilled
+  lower_quantile: 0.025
+  upper_quantile: 0.975
+  clamp_min: 0.025
+  clamp_max: 0.975
+  log_base: 40
+
+fluxnet:
+  shuttle_version: 0.3.8
+  site_ids:
+    - CH-Oe2
+    - US-Mo3
+    - CN-Dmn
+  max_tower_time_difference_minutes: 30
+  standard_utc_offset_hours:
+    CH-Oe2: 1
+    US-Mo3: -6
+    CN-Dmn: 8

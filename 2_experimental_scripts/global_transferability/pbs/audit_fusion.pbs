@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Script: audit_fusion.pbs
+# Objective: Gate SMADI computation on the selected source's exact fusion audit with target-WRS provenance.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-27
+# Last updated: 2026-08-25
+# Inputs: NDVI_SOURCE, complete LST and selected-NDVI fusion inventories, model manifests, rasters, and gap-fill products.
+# Outputs: The selected source's fusion audit CSV, provenance record, and a PBS log.
+# Usage: qsub -v "NDVI_SOURCE=modis" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/audit_fusion.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q express
+#PBS -l ncpus=1
+#PBS -l mem=12GB
+#PBS -l walltime=02:30:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+: "${NDVI_SOURCE:=modis}"
+
+"${PYTHON}" "${ROOT}/11_audit_outputs.py" \
+  --level fusion \
+  --ndvi-source "${NDVI_SOURCE}"

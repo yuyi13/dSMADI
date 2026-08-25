@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Script: smadi_inputs_array.pbs
+# Objective: Map a nine-task array onto native 5 km SG gap filling for LST and MODIS/VIIRS NDVI at all sites.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-07-28
+# Last updated: 2026-08-25
+# Inputs: PBS_ARRAY_INDEX, raw 0.05-degree daily rasters, site metadata, and workflow configuration.
+# Outputs: SG-filled native 5 km SMADI inputs, masks, inventories, and PBS logs.
+# Usage: qsub -J "1-9%3" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/smadi_inputs_array.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q normal
+#PBS -l ncpus=4
+#PBS -l mem=16GB
+#PBS -l walltime=12:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -r y
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${PBS_ARRAY_INDEX:?Submit this wrapper as a PBS array}"
+
+if [[ ! "${PBS_ARRAY_INDEX}" =~ ^[0-9]+$ ]] ||
+  (( PBS_ARRAY_INDEX < 1 || PBS_ARRAY_INDEX > 9 )); then
+  echo "PBS_ARRAY_INDEX must be an integer from 1 through 9." >&2
+  exit 2
+fi
+
+SITES=("CH-Oe2" "US-Mo3" "CN-Dmn")
+SERIES_LIST=("modis_lst" "modis_ndvi" "viirs_ndvi")
+zero_based=$((PBS_ARRAY_INDEX - 1))
+site_index=$((zero_based % 3))
+series_index=$((zero_based / 3))
+SITE_ID="${SITES[site_index]}"
+SERIES="${SERIES_LIST[series_index]}"
+
+echo \
+  "Array ${PBS_ARRAY_INDEX}: SITE_ID=${SITE_ID}," \
+  "SERIES=${SERIES}, TARGET_RESOLUTION=0.05"
+
+if [[ "${PRINT_MAPPING:-false}" == "true" ]]; then
+  exit 0
+fi
+
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+export NUMBA_NUM_THREADS="${PBS_NCPUS:-4}"
+
+"${PYTHON}" "${ROOT}/06_gapfill_fusion_inputs.py" \
+  --site-id "${SITE_ID}" \
+  --series "${SERIES}" \
+  --start-date 2015-08-01 \
+  --end-date 2024-03-31 \
+  --target-resolution 0.05

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Script: search_drought_story_windows.pbs
+# Objective: Search rebuilt daily dSMADI products for continuous cropland-rich 5 km display windows around CH-Oe2 and US-Mo3.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-08-24
+# Last updated: 2026-08-25
+# Inputs: Rebuilt MODIS dSMADI GeoTIFFs, ESA WorldCover rasters, current display-window metadata, and optional WINDOW_SEARCH_OUTPUT_DIR/WINDOW_SEARCH_FIGURE_DIR environment overrides.
+# Outputs: Adaptive-search candidate, comparison, and audit CSVs plus diagnostic PNG figures.
+# Usage: qsub /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/search_drought_story_windows.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97, and scratch/os22
+#PBS -P yx97
+#PBS -q express
+#PBS -l ncpus=1
+#PBS -l mem=16GB
+#PBS -l walltime=01:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+DEFAULT_OUTPUT_DIR="/g/data/ym05/agri_drought/global_transferability/evaluation/modis/post_rebuild_window_search"
+DEFAULT_FIGURE_DIR="/g/data/ym05/agri_drought/figures/global_transferability/post_rebuild_window_search"
+
+: "${WINDOW_SEARCH_OUTPUT_DIR:=${DEFAULT_OUTPUT_DIR}}"
+: "${WINDOW_SEARCH_FIGURE_DIR:=${DEFAULT_FIGURE_DIR}}"
+
+"${PYTHON}" "${ROOT}/pilot_sg31_and_search_windows.py" \
+  --sites CH-Oe2 US-Mo3 \
+  --skip-sg31 \
+  --output-dir "${WINDOW_SEARCH_OUTPUT_DIR}" \
+  --figure-dir "${WINDOW_SEARCH_FIGURE_DIR}"

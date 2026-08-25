@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Script: prepare_site.pbs
+# Objective: Prepare ERA5-supported FLUXNET tower variables and Landsat NDVI/LST for one site.
+# Author: Yi Yu, OpenAI Codex
+# Created: 2026-06-20
+# Last updated: 2026-08-25
+# Inputs: SITE_ID, validated FLUXNET archive, ERA5-Land point tables, raw Landsat scenes, and raw inventories.
+# Outputs: Daily tower table, native/aligned Landsat NDVI and LST, and PBS logs under /g/data/ym05/agri_drought/global_transferability/logs.
+# Usage: qsub -v "SITE_ID=US-Mo3" /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/pbs/prepare_site.pbs
+# Requirements: PBS Pro, Python geo_env, gdata/ym05, gdata/yx97, scratch/os22
+#PBS -P yx97
+#PBS -q normal
+#PBS -l ncpus=4
+#PBS -l mem=32GB
+#PBS -l walltime=24:00:00
+#PBS -l storage=gdata/ym05+gdata/yx97+scratch/os22
+#PBS -o /g/data/ym05/agri_drought/global_transferability/logs
+#PBS -j oe
+
+set -euo pipefail
+
+: "${SITE_ID:?Set SITE_ID to CH-Oe2, US-Mo3, or CN-Dmn}"
+
+PYTHON="/g/data/yx97/softwares/geo_env/bin/python"
+ROOT="/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
+
+"${PYTHON}" "${ROOT}/04_prepare_fluxnet.py" --site-id "${SITE_ID}"
+"${PYTHON}" "${ROOT}/05_prepare_landsat.py" \
+  --site-id "${SITE_ID}" \
+  --start-date 2015-08-01 \
+  --end-date 2024-03-31
+
+# Full-buffer SG gap filling is submitted separately with gapfill_site.pbs.

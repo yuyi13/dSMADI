@@ -1,0 +1,4 @@
+site_id,site_name,lat,lon,min_lon,min_lat,max_lon,max_lat
+CH-Oe2,Oensingen crop,47.286415,7.73375,7.2,46.8,8.2,47.8
+US-Mo3,LTAR CMRB Field 3 (CMRB BAU),39.2322,-92.1493,-92.6,38.7,-91.6,39.7
+CN-Dmn,Daman,38.85551,100.37223,99.9,38.4,100.9,39.4

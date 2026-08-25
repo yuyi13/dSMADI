@@ -1,0 +1,27 @@
+output_dir: /scratch/os22/yy4778/agri_drought/flux_esi_pipeline/outputs
+
+ozflux:
+  l3_dir: /g/data/yx97/FLUXNET/OzFlux/L3
+  sites_csv: /g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv
+  include_deprecated: false
+
+fluxnet:
+  zip_dir: /scratch/os22/yy4778/agri_drought/global/raw/fluxnet/downloads
+  sites_csv: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/config/sites_normalized.csv
+
+quality:
+  min_daily_valid_fraction: 0.8
+  min_window_valid_fraction: 0.8
+
+windows:
+  days: [1, 7, 14, 30]
+
+standardization:
+  min_years: 5
+  doy_window_days: 31
+
+dsmadi:
+  extracted_dir: /g/data/ym05/agri_drought/4_smadi_extracted/in_situ/extracted
+  ci_dir: /g/data/ym05/agri_drought/4_smadi_extracted/in_situ/ci
+  ci_lag_days: 14
+  min_correlation_pairs: 20
