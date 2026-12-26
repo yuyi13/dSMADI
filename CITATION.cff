@@ -1,35 +1,79 @@
 cff-version: 1.2.0
-message: "If you use this repository, please cite the dSMADI preprint."
+message: "If you use this repository, please cite the preprint listed under preferred-citation."
+title: "dSMADI: companion code for a downscaled soil moisture agricultural drought index through spatiotemporal fusion"
 type: software
-title: "dSMADI research workflows"
 authors:
   - family-names: Yu
     given-names: Yi
-    email: yi.yu.phd@gmail.com
+    orcid: "https://orcid.org/0000-0002-1140-2713"
 repository-code: "https://github.com/yuyi13/dSMADI"
 license: MIT
+keywords:
+  - agricultural drought
+  - soil moisture
+  - spatiotemporal fusion
+  - land surface temperature
+  - NDVI
+  - evaporative stress
+  - remote sensing
 preferred-citation:
   type: article
   title: "Assessing how spatiotemporal fusion enables an agricultural drought index to represent ecosystem evaporative stress dynamics at continent-to-field scales"
   authors:
     - family-names: Yu
       given-names: Yi
+      orcid: "https://orcid.org/0000-0002-1140-2713"
     - family-names: McVicar
       given-names: Tim R.
+      orcid: "https://orcid.org/0000-0002-0877-8285"
     - family-names: Van Niel
       given-names: Thomas G.
+      orcid: "https://orcid.org/0000-0001-8445-5448"
     - family-names: Renzullo
       given-names: Luigi J.
+      orcid: "https://orcid.org/0000-0003-3056-4109"
     - family-names: Tian
       given-names: Siyuan
+      orcid: "https://orcid.org/0000-0002-7688-0249"
     - family-names: Malone
       given-names: Brendan P.
+      orcid: "https://orcid.org/0000-0002-0473-8518"
     - family-names: Peng
       given-names: Jian
+      orcid: "https://orcid.org/0000-0002-4071-0512"
     - family-names: Filippi
       given-names: Patrick
+      orcid: "https://orcid.org/0000-0003-3573-084X"
     - family-names: Bishop
       given-names: Thomas F. A.
+      orcid: "https://orcid.org/0000-0002-6723-7323"
   journal: "ESS Open Archive"
   year: 2026
   doi: "10.22541/essoar.15001424/v1"
+references:
+  - type: data
+    title: "A downscaled Soil Moisture Agricultural Drought Index (dSMADI) for Australia and Northern Hemisphere Pilots"
+    authors:
+      - family-names: Yu
+        given-names: Yi
+      - family-names: McVicar
+        given-names: Tim
+      - family-names: Van Niel
+        given-names: Thomas
+      - family-names: Renzullo
+        given-names: Luigi
+      - family-names: Tian
+        given-names: Siyuan
+      - family-names: Malone
+        given-names: Brendan
+      - family-names: Peng
+        given-names: Jian
+      - family-names: Filippi
+        given-names: Patrick
+      - family-names: Bishop
+        given-names: Thomas
+    publisher:
+      name: Zenodo
+    year: 2026
+    license: CC-BY-4.0
+    doi: "10.5281/zenodo.22622492"
