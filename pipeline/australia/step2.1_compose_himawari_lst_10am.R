@@ -1,97 +1,93 @@
 #!/usr/bin/env Rscript
-# Script: 0_gen_lst_10am_local.R
-# Objective: Preserve the Australian dSMADI paper-processing stage implemented by 0_gen_lst_10am_local.R.
-# Author: Yi Yu
-# Created: 2026-01-12
-# Last updated: 2026-08-25
-# Inputs: External dSMADI data paths documented in the script body.
-# Outputs: Derived tables, rasters, or figures documented in the script body.
-# Usage: Rscript 2_experimental_scripts/au/analytic_scripts/0_gen_lst_10am_local.R
-# Dependencies: R packages and external tools documented in the script body.
+# Script: step2.1_compose_himawari_lst_10am.R
+# Objective: Compose daily Himawari LST maps of Australia at 10:00 local solar time from the 10-minute observations.
+# Author: Yi Yu (with assistance from Claude)
+# Created: Unknown
+# Last updated: 2026-01-12
+# Inputs: Cloud-masked 10-minute Himawari LST of the Australian National University (ANU), version 1.4.1.
+# Outputs: <store>/1_himawari_lst_10am_local/<yyyymmdd>_AHI_ANU_LSTv1.4.1_10am_local_AusMosaic.tif
+# Usage: Rscript pipeline/australia/step2.1_compose_himawari_lst_10am.R
+# Dependencies: R packages terra, raster, stringr, streamMetabolizer, lubridate
 
-##################################################################
-# objective:   generate Himawari LST at 10 am solar time for Oz
-# author:      Yi Yu (yi.yu.phd@gmail.com)
-# last update: 2024-08-10
-# no runable code here, just for reference
-##################################################################
+# Reference only: the paths below point to the internal storage where this step was run, so
+# the script does not run elsewhere as written.
 
-source('/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/functions/function_SetupForGraphics.R')
+library(raster)
 library(terra)
 library(stringr)
-library(parallel)
 library(streamMetabolizer)
 library(lubridate)
 
-path2h8_lst    = '/datasets/work/d61-af-soilmoisture/work/SatelliteLST/ANU_calib_bom_cma/'
-out_path       = '/datasets/work/d61-af-soilmoisture/work/agri_drought/1_himawari_lst_10am_local/'
+# Every grid in this workflow uses geographic coordinates on the WGS84 datum.
+PROJ_LATLON <- "+proj=longlat +datum=WGS84"
 
-DOI = seq(as.POSIXct('2016-01-01', tz='UTC'), as.POSIXct('2023-12-31', tz='UTC'), by='day')
+# The hourly input files hold six 10-minute layers each.
+path2h8_lst    <- "/datasets/work/d61-af-soilmoisture/work/SatelliteLST/ANU_calib_bom_cma/"
+out_path       <- "/datasets/work/d61-af-soilmoisture/work/agri_drought/1_himawari_lst_10am_local/"
 
-# WA and SA/NT has different time zone
-# we should consider the convertion from local solar time to UTC
-# streamMetabolizer::convert_solartime_to_UTC
+# Dates of interest. The times are UTC.
+DOI <- seq(as.POSIXct("2016-01-01", tz = "UTC"), as.POSIXct("2023-12-31", tz = "UTC"), by = "day")
 
-# Australian continent's longitude raster
-aus_time_mtx = matrix(NA, nrow=1750, ncol=2100)
+# At a given moment the local solar time differs across the continent by almost three hours. This
+# loop finds, for every column of the 0.02 degree grid, the UTC time at which the local mean solar
+# time is 10:00, in seconds after 00:00 UTC.
+aus_time_mtx <- matrix(NA, nrow = 1750, ncol = 2100)
 
-for (ll in 1:ncol(aus_time_mtx)) {
+for (ll in seq_len(ncol(aus_time_mtx))) {
+  aus_lon      <- 112.01 + 0.02 * (ll - 1)
 
-    aus_lon      = 112.01 + 0.02 * (ll-1)
-    aus_utc_time = convert_solartime_to_UTC(as.POSIXct('2016-01-01 10:00:00', tz='UTC'), # The 'UTC' here is a 'nominal' timezone, not the real UTC
-                                            longitude=aus_lon, time.type='mean solar')
-    print(aus_utc_time)
+  # The function reads the first argument as solar time, whatever time zone the object carries.
+  aus_utc_time <- convert_solartime_to_UTC(as.POSIXct("2016-01-01 10:00:00", tz = "UTC"),
+    longitude = aus_lon, time.type = "mean solar")
+  print(aus_utc_time)
 
-    aus_utc_seconds  = seconds(aus_utc_time)
-    aus_utc_baseline = seconds(as.POSIXct('2016-01-01 00:00:00', tz='UTC'))
+  aus_utc_seconds  <- seconds(aus_utc_time)
+  aus_utc_baseline <- seconds(as.POSIXct("2016-01-01 00:00:00", tz = "UTC"))
 
-    aus_time_mtx[,ll] = aus_utc_seconds - aus_utc_baseline
+  aus_time_mtx[, ll] <- aus_utc_seconds - aus_utc_baseline
 }
 
-aus_utc_rst = rast(aus_time_mtx, extent=ext(112,154,-45,-10), crs=PROJ_LATLON)
+# The same values as a map, to check the pattern: 10:00 local solar time is 00:00 UTC at 150.41
+# degrees east.
+aus_utc_rst <- rast(aus_time_mtx, extent = ext(112, 154, -45, -10), crs = PROJ_LATLON)
 
-#image(aus_utc_rst)
-#addCoastLines(PROJ_LATLON, col='black')
-#abline(v = 150.41) # this is the longitude with exactly 00:00 UTC = 10:00 local solar time
+# The continent is divided into strips of longitude that share one 10-minute observation, from
+# 23:40 UTC of the day before (-1200 seconds) in the east to 02:30 UTC (9000 seconds) in the west.
+aus_lon_row  <- seq(112.01, 154, by = 0.02)
+aus_time_row <- aus_time_mtx[1, ]
+time_seq     <- seq(-1200, 9600, by = 600)
 
-aus_lon_row  = seq(112.01, 154, by=0.02)
-aus_time_row = aus_time_mtx[1,]
-time_seq     = seq(-1200, 9600, by=600)
+for (k in seq_along(DOI)) {
+  print(paste0("Processing ", DOI[k]))
 
-for (k in 1:length(DOI)){
+  lst_list <- c()
 
-    print(paste0('Processing ', DOI[k]))
+  for (j in 1:(length(time_seq) - 1)) {
+    # Start and end of this 10-minute interval.
+    time_range <- c(time_seq[j], time_seq[j + 1])
+    time_stamp <- DOI[k] + seconds(time_range)
 
-    lst_list = c()
+    # File of the hour that holds the observation.
+    lst_file   <- paste0(path2h8_lst, format(time_stamp[1], "%Y/%m/%d/%Y%m%dT%H00-%H50_AHI_ANU_LSTv1.4.1_AusSubset_CloudMasked.nc"))
 
-    for (j in 1:(length(time_seq)-1)){
+    if (file.exists(lst_file)) {
+      # Layer of the observation at the start of the interval.
+      lst_stk    <- rast(lst_file)
+      lst_select <- lst_stk[[which(time(lst_stk) == time_stamp[1])]]
 
-        #print(paste0('Processing ', DOI[k], ' ', time_seq[j], ' seconds'))
+      # Columns whose 10:00 falls in the interval.
+      lon_idx    <- which(aus_time_row >= time_range[1] & aus_time_row < time_range[2])
+      lon_range  <- c(aus_lon_row[lon_idx][1] - 0.01, aus_lon_row[lon_idx][length(lon_idx)] + 0.01)
 
-        # find our which part of the raster is in the time range
-        time_range = c(time_seq[j], time_seq[j+1])
-        time_stamp = DOI[k] + seconds(time_range)
-
-        # find himawari lst file
-        lst_file   = paste0(path2h8_lst, format(time_stamp[1], '%Y/%m/%d/%Y%m%dT%H00-%H50_AHI_ANU_LSTv1.4.1_AusSubset_CloudMasked.nc'))
-        
-        if (file.exists(lst_file)) {
-
-            lst_stk    = rast(lst_file)
-            lst_select = lst_stk[[which(time(lst_stk) == time_stamp[1])]]
-
-            # find the corresponding longitude range of aus_utc_rst
-            lon_idx    = which(aus_time_row >= time_range[1] & aus_time_row < time_range[2])
-            lon_range  = c(aus_lon_row[lon_idx][1]-0.01, aus_lon_row[lon_idx][length(lon_idx)]+0.01)
-
-            lst_subset = crop(lst_select, extent(lon_range[1], lon_range[2], -45, -10))
-            lst_list   = c(lst_list, lst_subset)
-        }
+      lst_subset <- crop(lst_select, extent(lon_range[1], lon_range[2], -45, -10))
+      lst_list   <- c(lst_list, lst_subset)
     }
+  }
 
-    lst_list$fun='mean'
-    lst_10am_local = do.call(mosaic, lst_list)
+  # Join the strips to one map of the continent.
+  lst_list$fun   <- "mean"
+  lst_10am_local <- do.call(mosaic, lst_list)
 
-    writeRaster(lst_10am_local, paste0(out_path, format(DOI[k], '%Y%m%d'), '_AHI_ANU_LSTv1.4.1_10am_local_AusMosaic.tif'), overwrite=TRUE)
-    file.remove(paste0(out_path, format(DOI[k], '%Y%m%d'), '_AHI_ANU_LSTv1.4.1_10am_local_AusMosaic.tif.aux.json'))
+  writeRaster(lst_10am_local, paste0(out_path, format(DOI[k], "%Y%m%d"), "_AHI_ANU_LSTv1.4.1_10am_local_AusMosaic.tif"), overwrite = TRUE)
+  file.remove(paste0(out_path, format(DOI[k], "%Y%m%d"), "_AHI_ANU_LSTv1.4.1_10am_local_AusMosaic.tif.aux.json"))
 }
