@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Script: 8_landsat8_ndvi_d1650_cia.py
-Objective: Download CIA Landsat surface reflectance scenes, derive daily NDVI and VWI, build monthly composites, and write calculation notes.
-Author: Yi Yu, OpenAI Codex
+Script: step4.2_derive_cia_ndvi_vwi.py
+Objective: Download Landsat surface reflectance over the Coleambally Irrigation Area, derive NDVI and the vegetation water index (VWI) of each scene, and composite them by month.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-03-26
-Last updated: 2026-08-25
-Inputs: Google Earth Engine Landsat C2 L2 imagery, /g/data/ym05/github/PySWEB/core/gee_downloader.py, geo_env Python environment
-Outputs: YAML config, raw daily GeoTIFFs, derived daily NDVI/VWI GeoTIFFs, monthly NDVI/VWI/true-colour GeoTIFFs, and markdown/tex notes in /g/data/ym05/agri_drought/8_d1650_data
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/analytic_scripts/8_landsat8_ndvi_d1650_cia.py [--skip-download] [--overwrite]
-Dependencies: argparse, pathlib, subprocess, re, yaml, numpy, rasterio, earthengine-api
+Last updated: 2026-12-25
+Inputs: Google Earth Engine Landsat Collection 2 Level 2 imagery, July 2019 to June 2020, through the downloader of the PySWEB package (https://github.com/yuyi13/PySWEB).
+Outputs: YAML configuration, raw and derived GeoTIFFs, monthly NDVI, VWI and true-colour GeoTIFFs and calculation notes (Markdown and LaTeX) in <store>/8_d1650_data.
+Usage: python scripts/analysis/step4.2_derive_cia_ndvi_vwi.py [--skip-download] [--overwrite]
+Dependencies: numpy, pyyaml, rasterio, pysweb (with earthengine-api)
 """
+
+# Reference only: the paths below point to internal project storage, where this step of the
+# dSMADI study was run, so the script does not run elsewhere as written.
 from __future__ import annotations
 
 import argparse
@@ -27,7 +30,8 @@ import rasterio
 import yaml
 
 
-GEE_DOWNLOADER = Path("/g/data/ym05/github/PySWEB/core/gee_downloader.py")
+# Module of PySWEB that downloads the scenes, and the input, output and note paths.
+GEE_DOWNLOADER = "pysweb.io.gee_downloader"
 BASE_DIR = Path("/g/data/ym05/agri_drought/8_d1650_data")
 CONFIG_DIR = BASE_DIR / "config"
 RAW_DIR = BASE_DIR / "raw"
@@ -39,9 +43,11 @@ MONTHLY_RGB_DIR = BASE_DIR / "monthly" / "rgb"
 DEBRIEF_MD = BASE_DIR / "Landsat_NDVI_VWI_debrief.md"
 DEBRIEF_TEX = BASE_DIR / "Landsat_NDVI_VWI_debrief.tex"
 
+# Folders of an earlier naming of the index, which are cleared before new outputs are written.
 LEGACY_D1650_DAILY_DIR = BASE_DIR / "daily" / "d1650"
 LEGACY_D1650_MONTHLY_DIR = BASE_DIR / "monthly" / "d1650"
 
+# Period, area (west, south, east, north), file name patterns and the Landsat reflectance scaling.
 DATE_START = date(2019, 7, 1)
 DATE_END_EXCLUSIVE = date(2020, 7, 1)
 COORDS = [146.07, -34.74, 146.11, -34.70]
@@ -57,12 +63,14 @@ OLI_B7_CENTER_NM = 2200.7
 CONTINUUM_WEIGHT = (OLI_B6_CENTER_NM - OLI_B5_CENTER_NM) / (OLI_B7_CENTER_NM - OLI_B5_CENTER_NM)
 
 
+# Paths of the two products of one scene.
 @dataclass(frozen=True)
 class DerivedPaths:
     ndvi: Path
     vwi: Path
 
 
+# Command-line options.
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Download Landsat CIA scenes and derive monthly NDVI, VWI, and true-colour products."
@@ -80,6 +88,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# Create the output folders.
 def ensure_directories() -> None:
     for path in (
         CONFIG_DIR,
@@ -93,6 +102,7 @@ def ensure_directories() -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
+# First day of each month of the period.
 def month_starts(start: date, end_exclusive: date) -> Iterable[date]:
     year = start.year
     month = start.month
@@ -108,6 +118,7 @@ def month_starts(start: date, end_exclusive: date) -> Iterable[date]:
             month += 1
 
 
+# Delete the GeoTIFFs of one folder.
 def clear_directory_tifs(path: Path) -> None:
     if not path.exists():
         return
@@ -115,6 +126,7 @@ def clear_directory_tifs(path: Path) -> None:
         tif_path.unlink()
 
 
+# Clear derived outputs, so that files of different runs are not mixed.
 def clear_previous_outputs(overwrite: bool) -> None:
     if not overwrite:
         return
@@ -135,6 +147,7 @@ def clear_previous_outputs(overwrite: bool) -> None:
             pass
 
 
+# Settings handed to the downloader.
 def build_config() -> dict:
     return {
         "filename_prefix": FILENAME_PREFIX,
@@ -167,6 +180,7 @@ def build_config() -> dict:
     }
 
 
+# Save the settings as YAML.
 def write_config(config: dict) -> Path:
     config_path = CONFIG_DIR / f"gee_config_{DATE_START.isoformat()}_{DATE_END_EXCLUSIVE.isoformat()}.yaml"
     with config_path.open("w", encoding="utf-8") as f:
@@ -174,12 +188,14 @@ def write_config(config: dict) -> Path:
     return config_path
 
 
+# Download the daily scenes.
 def run_gee_downloader(config_path: Path) -> None:
-    cmd = [sys.executable, str(GEE_DOWNLOADER), str(config_path)]
+    cmd = [sys.executable, "-m", GEE_DOWNLOADER, str(config_path)]
     print(f"[gee] running: {' '.join(cmd)}", flush=True)
     subprocess.run(cmd, check=True)
 
 
+# Downloaded scenes in date order.
 def sorted_raw_files() -> list[Path]:
     files = []
     for path in RAW_DIR.glob("*.tif"):
@@ -188,6 +204,7 @@ def sorted_raw_files() -> list[Path]:
     return sorted(files)
 
 
+# Date of a downloaded scene.
 def scene_date_from_raw(path: Path) -> str:
     match = RAW_PATTERN.match(path.name)
     if not match:
@@ -195,6 +212,7 @@ def scene_date_from_raw(path: Path) -> str:
     return match.group(1).replace("-", "")
 
 
+# Date of a derived file.
 def scene_date_from_derived(path: Path) -> str:
     match = DERIVED_PATTERN.match(path.name)
     if not match:
@@ -202,6 +220,7 @@ def scene_date_from_derived(path: Path) -> str:
     return match.group(1)
 
 
+# Band number of each band name.
 def band_lookup(src: rasterio.io.DatasetReader) -> dict[str, int]:
     descriptions = list(src.descriptions or [])
     lookup: dict[str, int] = {}
@@ -220,6 +239,7 @@ def band_lookup(src: rasterio.io.DatasetReader) -> dict[str, int]:
     }
 
 
+# One band as surface reflectance.
 def read_scaled_band(src: rasterio.io.DatasetReader, band_name: str) -> np.ndarray:
     bands = band_lookup(src)
     if band_name not in bands:
@@ -231,6 +251,7 @@ def read_scaled_band(src: rasterio.io.DatasetReader, band_name: str) -> np.ndarr
     return data
 
 
+# GeoTIFF settings of the outputs.
 def build_output_profile(
     src: rasterio.io.DatasetReader,
     count: int,
@@ -245,6 +266,7 @@ def build_output_profile(
     return profile
 
 
+# Write bands with their descriptions.
 def write_raster(path: Path, array: np.ndarray, profile: dict, descriptions: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     out_array = np.asarray(array, dtype="float32")
@@ -256,6 +278,7 @@ def write_raster(path: Path, array: np.ndarray, profile: dict, descriptions: lis
             dst.set_band_description(idx, description)
 
 
+# Normalised difference vegetation index.
 def compute_ndvi(red: np.ndarray, nir: np.ndarray) -> np.ndarray:
     ndvi = np.full(red.shape, np.nan, dtype="float32")
     ndvi_den = nir + red
@@ -264,6 +287,8 @@ def compute_ndvi(red: np.ndarray, nir: np.ndarray) -> np.ndarray:
     return ndvi
 
 
+# VWI: depth of the 1.65 um reflectance feature below the line from the near infrared to the 2.2
+# um band.
 def compute_vwi(nir: np.ndarray, swir1: np.ndarray, swir2: np.ndarray) -> np.ndarray:
     continuum = np.full(nir.shape, np.nan, dtype="float32")
     continuum_valid = np.isfinite(nir) & np.isfinite(swir2)
@@ -278,6 +303,7 @@ def compute_vwi(nir: np.ndarray, swir1: np.ndarray, swir2: np.ndarray) -> np.nda
     return vwi
 
 
+# NDVI and VWI of one scene.
 def derive_products(raw_path: Path, overwrite: bool) -> DerivedPaths:
     scene_date = scene_date_from_raw(raw_path)
     ndvi_path = DAILY_NDVI_DIR / f"NDVI_Landsat_30m_{scene_date}.tif"
@@ -300,6 +326,7 @@ def derive_products(raw_path: Path, overwrite: bool) -> DerivedPaths:
     return DerivedPaths(ndvi=ndvi_path, vwi=vwi_path)
 
 
+# Grid and format of the monthly outputs.
 def resolve_template_profiles() -> tuple[dict, dict]:
     for candidate in sorted_raw_files():
         with rasterio.open(candidate) as src:
@@ -309,6 +336,7 @@ def resolve_template_profiles() -> tuple[dict, dict]:
     raise RuntimeError("No template raster is available. Download at least one raw scene first.")
 
 
+# File name of a monthly composite.
 def monthly_output_path(variable: str, month_start: date) -> Path:
     stamp = month_start.strftime("%Y%m")
     if variable == "ndvi":
@@ -320,6 +348,7 @@ def monthly_output_path(variable: str, month_start: date) -> Path:
     raise ValueError(f"Unsupported variable: {variable}")
 
 
+# Derived files of one month.
 def collect_daily_files(variable: str, month_start: date) -> list[Path]:
     month_stamp = month_start.strftime("%Y%m")
     base_dir = DAILY_NDVI_DIR if variable == "ndvi" else DAILY_VWI_DIR
@@ -330,6 +359,7 @@ def collect_daily_files(variable: str, month_start: date) -> list[Path]:
     return sorted(files)
 
 
+# Downloaded scenes of one month.
 def collect_raw_files(month_start: date) -> list[Path]:
     month_stamp = month_start.strftime("%Y%m")
     files = []
@@ -339,6 +369,7 @@ def collect_raw_files(month_start: date) -> list[Path]:
     return files
 
 
+# Read a single-band GeoTIFF.
 def read_single_band(path: Path) -> tuple[np.ndarray, dict]:
     with rasterio.open(path) as src:
         data = src.read(1, masked=True).astype("float32")
@@ -347,6 +378,7 @@ def read_single_band(path: Path) -> tuple[np.ndarray, dict]:
     return array, profile
 
 
+# Monthly median of NDVI or VWI.
 def write_monthly_single_band(
     variable: str,
     month_start: date,
@@ -382,6 +414,7 @@ def write_monthly_single_band(
     write_raster(out_path, monthly, profile or template_profile, [variable])
 
 
+# Monthly true-colour composite.
 def write_monthly_rgb(month_start: date, template_profile: dict, overwrite: bool) -> None:
     out_path = monthly_output_path("rgb", month_start)
     if out_path.exists() and not overwrite:
@@ -412,12 +445,14 @@ def write_monthly_rgb(month_start: date, template_profile: dict, overwrite: bool
     write_raster(out_path, rgb_stack, template_profile, ["red", "green", "blue"])
 
 
+# Check the dates of the downloaded scenes.
 def verify_raw_dates(raw_files: list[Path]) -> None:
     print(f"[verify] raw download count: {len(raw_files)}", flush=True)
     for path in raw_files:
         print(f"[verify] raw: {path.name}", flush=True)
 
 
+# Check the number of monthly files.
 def verify_monthly_counts() -> None:
     ndvi_count = len(list(MONTHLY_NDVI_DIR.glob("NDVI_Landsat_monthly_*.tif")))
     vwi_count = len(list(MONTHLY_VWI_DIR.glob("VWI_Landsat_monthly_*.tif")))
@@ -427,6 +462,7 @@ def verify_monthly_counts() -> None:
     print(f"[verify] monthly rgb count: {rgb_count}", flush=True)
 
 
+# Recalculate one scene and compare it with the written files.
 def verify_scene_recalculation(raw_files: list[Path]) -> None:
     if not raw_files:
         return
@@ -464,6 +500,7 @@ def verify_scene_recalculation(raw_files: list[Path]) -> None:
     print("[verify] no raw scene contained finite NDVI or VWI values after masking; scene diff check skipped.", flush=True)
 
 
+# Recalculate the median of July 2019 and compare it with the written file.
 def verify_month_median() -> None:
     month_start = date(2019, 7, 1)
     daily_files = collect_daily_files("ndvi", month_start)
@@ -481,6 +518,7 @@ def verify_month_median() -> None:
     print(f"[verify] July 2019 NDVI monthly median max abs diff: {diff:.8f}", flush=True)
 
 
+# Write the calculation notes.
 def write_debrief_files() -> None:
     md_text = f"""# CIA Landsat NDVI, VWI, and True-Colour Debrief
 
@@ -665,6 +703,7 @@ The plotting script uses these monthly median bands for the true-colour row and 
     print(f"[docs] wrote {DEBRIEF_TEX}", flush=True)
 
 
+# Run the download, derivation, compositing and checks.
 def main() -> None:
     args = parse_args()
     ensure_directories()

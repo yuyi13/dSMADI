@@ -1,15 +1,25 @@
 #!/usr/bin/env Rscript
-# Script: 8_compare_modis_viirs_ndvi.R
-# Objective: Compare daily MODIS and VIIRS NBAR NDVI at the 12 OzFlux tower coordinates.
-# Author: Yi Yu
+# Script: step6.2_compare_modis_viirs_ndvi.R
+# Objective: Extract daily MODIS and VIIRS NDVI at the 12 OzFlux towers, flag outliers, and compare the two sensors by site and year.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2026-06-20
-# Last updated: 2026-08-25
-# Inputs: 0_study_sites.csv, daily MODIS GeoTIFFs on gdata, and daily VIIRS GeoTIFFs on scratch.
-# Outputs: Daily and summary CSV tables plus MODIS-VIIRS comparison PNG figures.
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/analytic_scripts/8_compare_modis_viirs_ndvi.R
-# Dependencies: R package terra; figure scripts require R packages ggsci and vioplot
+# Last updated: 2026-12-25
+# Inputs: Site table ancillary/study_sites.csv; daily MODIS and VIIRS NDVI GeoTIFFs; download inventory files of step 6.1.
+# Outputs: <store>/2_viirs_ndvi_nbar/comparison/ CSV files.
+# Usage: Rscript scripts/analysis/step6.2_compare_modis_viirs_ndvi.R
+# Dependencies: R package terra
 
-SITE_CSV <- "/g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv"
+# Reference only: the paths below point to internal project storage, where this step of the
+# dSMADI study was run, so the script does not run elsewhere as written.
+
+# Site table of this repository, found from the place of this script. R writes a space in the path
+# of the script as ~+~.
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+SITE_CSV    <- file.path(dirname(script_file), "..", "..", "ancillary", "study_sites.csv")
+
+# Folders, years and the expected number of site days in the download inventory (12 sites of 3,166
+# days).
 MODIS_ROOT <- "/g/data/ym05/agri_drought/2_modis_ndvi_nbar"
 VIIRS_ROOT <- file.path(
   "/scratch/os22/yy4778",
@@ -17,40 +27,25 @@ VIIRS_ROOT <- file.path(
   "2_viirs_ndvi_nbar"
 )
 COMPARISON_DIR <- file.path(VIIRS_ROOT, "comparison")
-FIGURE_DIR <- "/g/data/ym05/agri_drought/figures"
 ANALYSIS_YEARS <- 2016:2023
 EXPECTED_DOWNLOAD_ROWS <- 12L * 3166L
-FIGURE_SCRIPT_DIR <- "/g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/au"
-SCATTER_FIGURE_SCRIPT <- file.path(
-  FIGURE_SCRIPT_DIR,
-  "fig_a6_modis_viirs_scatterplot.R"
-)
-ANNUAL_DIFFERENCE_FIGURE_SCRIPT <- file.path(
-  FIGURE_SCRIPT_DIR,
-  "fig_a7_modis_viirs_annual_difference.R"
-)
 
-sys.source(
-  SCATTER_FIGURE_SCRIPT,
-  envir = environment()
-)
-sys.source(
-  ANNUAL_DIFFERENCE_FIGURE_SCRIPT,
-  envir = environment()
-)
+# A matched pair counts as an outlier when its difference lies more than three robust standard
+# deviations from the median difference of the site.
+OUTLIER_MAD_MULTIPLIER <- 3
+OUTLIER_MIN_SITE_N <- 8L
 
-
+# Days with both NDVI values.
 matched_pair_rows <- function(data_df) {
   is.finite(data_df$modis_ndvi) &
     is.finite(data_df$viirs_ndvi) &
     is.finite(data_df$delta_ndvi)
 }
 
-
+# Means, bias, unbiased and total root mean square error and correlation of the matched days.
 calculate_metrics <- function(data_df) {
   matched <- data_df[
-    matched_pair_rows(data_df),
-    ,
+    matched_pair_rows(data_df), ,
     drop = FALSE
   ]
   matched_n <- nrow(matched)
@@ -99,7 +94,135 @@ calculate_metrics <- function(data_df) {
   )
 }
 
+# Median, robust standard deviation and outlier threshold of a set of differences. The interquartile
+# range replaces the median absolute deviation when the latter is zero.
+robust_delta_parameters <- function(
+  delta_values,
+  mad_multiplier = OUTLIER_MAD_MULTIPLIER
+) {
+  finite_delta <- delta_values[is.finite(delta_values)]
+  if (length(finite_delta) < 3L) {
+    return(
+      list(
+        center    = NA_real_,
+        scale     = NA_real_,
+        threshold = NA_real_
+      )
+    )
+  }
 
+  center <- median(finite_delta)
+  scale <- stats::mad(
+    finite_delta,
+    center = center,
+    constant = 1.4826,
+    na.rm = TRUE
+  )
+  if (!is.finite(scale) || scale <= 0) {
+    scale <- stats::IQR(
+      finite_delta,
+      na.rm = TRUE
+    ) / 1.349
+  }
+  if (!is.finite(scale) || scale <= 0) {
+    return(
+      list(
+        center    = center,
+        scale     = NA_real_,
+        threshold = NA_real_
+      )
+    )
+  }
+
+  list(
+    center    = center,
+    scale     = scale,
+    threshold = mad_multiplier * scale
+  )
+}
+
+# Mark the outliers of every site. A site with fewer than eight pairs uses the values of all sites.
+flag_scatter_outliers <- function(
+  data_df,
+  group_column = "siteid",
+  min_group_n = OUTLIER_MIN_SITE_N,
+  mad_multiplier = OUTLIER_MAD_MULTIPLIER
+) {
+  required_columns <- c(
+    group_column,
+    "modis_ndvi",
+    "viirs_ndvi",
+    "delta_ndvi"
+  )
+  missing_columns <- setdiff(
+    required_columns,
+    names(data_df)
+  )
+  if (length(missing_columns) > 0L) {
+    stop(
+      sprintf(
+        "Cannot flag scatter outliers; missing columns: %s",
+        paste(missing_columns, collapse = ", ")
+      )
+    )
+  }
+
+  output <- data_df
+  output$scatter_outlier <- FALSE
+  output$outlier_delta_center <- NA_real_
+  output$outlier_delta_scale <- NA_real_
+  output$outlier_delta_threshold <- NA_real_
+  if (nrow(output) == 0L) {
+    return(output)
+  }
+
+  matched_rows <- matched_pair_rows(output)
+  global_parameters <- robust_delta_parameters(
+    output$delta_ndvi[matched_rows],
+    mad_multiplier = mad_multiplier
+  )
+  group_values <- unique(output[[group_column]])
+
+  for (group_value in group_values) {
+    group_match <- output[[group_column]] == group_value
+    group_rows <- group_match & matched_rows
+    if (!any(group_rows)) {
+      next
+    }
+
+    group_delta <- output$delta_ndvi[group_rows]
+    group_parameters <- if (
+      sum(is.finite(group_delta)) >= min_group_n
+    ) {
+      robust_delta_parameters(
+        group_delta,
+        mad_multiplier = mad_multiplier
+      )
+    } else {
+      global_parameters
+    }
+    if (
+      !is.finite(group_parameters$threshold) ||
+        group_parameters$threshold <= 0
+    ) {
+      next
+    }
+
+    output$outlier_delta_center[group_rows] <-
+      group_parameters$center
+    output$outlier_delta_scale[group_rows] <-
+      group_parameters$scale
+    output$outlier_delta_threshold[group_rows] <-
+      group_parameters$threshold
+    output$scatter_outlier[group_rows] <-
+      abs(output$delta_ndvi[group_rows] - group_parameters$center) >
+      group_parameters$threshold
+  }
+
+  output
+}
+
+# Table without rows, for a site and year without matched files.
 empty_extraction <- function() {
   data.frame(
     date       = as.Date(character()),
@@ -113,7 +236,7 @@ empty_extraction <- function() {
   )
 }
 
-
+# Daily values of both sensors at one tower for one year; values outside -1 to 1 are set to missing.
 extract_site_year <- function(site_row, year) {
   year_start <- as.Date(sprintf("%d-01-01", year))
   year_end <- as.Date(sprintf("%d-12-31", year))
@@ -182,7 +305,7 @@ extract_site_year <- function(site_row, year) {
   )
 }
 
-
+# Metrics for each group of rows.
 summarise_groups <- function(data_df, group_columns) {
   group_id <- interaction(
     data_df[group_columns],
@@ -206,7 +329,7 @@ summarise_groups <- function(data_df, group_columns) {
   output
 }
 
-
+# Join the inventory files of all download tasks.
 consolidate_inventory <- function(comparison_dir) {
   inventory_dir <- file.path(VIIRS_ROOT, "_inventory")
   inventory_files <- list.files(
@@ -228,8 +351,7 @@ consolidate_inventory <- function(comparison_dir) {
     order(
       inventory_df$siteid,
       inventory_df$date
-    ),
-    ,
+    ), ,
     drop = FALSE
   ]
   write.csv(
@@ -243,7 +365,7 @@ consolidate_inventory <- function(comparison_dir) {
   invisible(inventory_df)
 }
 
-
+# Stop unless every expected site day was downloaded and its file exists.
 validate_inventory <- function(
   inventory_df,
   expected_rows = EXPECTED_DOWNLOAD_ROWS
@@ -297,13 +419,10 @@ validate_inventory <- function(
   TRUE
 }
 
-
+# Check the inputs, extract, summarise and write the tables.
 main <- function() {
   if (!requireNamespace("terra", quietly = TRUE)) {
     stop("The R package 'terra' is required.")
-  }
-  if (!requireNamespace("ggsci", quietly = TRUE)) {
-    stop("The R package 'ggsci' is required.")
   }
 
   site_df <- read.csv(
@@ -312,11 +431,6 @@ main <- function() {
   )
   dir.create(
     COMPARISON_DIR,
-    recursive = TRUE,
-    showWarnings = FALSE
-  )
-  dir.create(
-    FIGURE_DIR,
     recursive = TRUE,
     showWarnings = FALSE
   )
@@ -356,8 +470,7 @@ main <- function() {
     order(
       daily_df$siteid,
       daily_df$date
-    ),
-    ,
+    ), ,
     drop = FALSE
   ]
   daily_df <- flag_scatter_outliers(daily_df)
@@ -395,14 +508,7 @@ main <- function() {
     ),
     row.names = FALSE
   )
-
-  plot_modis_viirs_tower_scatterplot(
-    daily_df,
-    metrics_by_site
-  )
-  plot_modis_viirs_annual_difference(daily_df)
 }
-
 
 if (sys.nframe() == 0L) {
   main()

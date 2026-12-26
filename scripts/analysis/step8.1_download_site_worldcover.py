@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Script: download_site_worldcover.py
-Objective: Download ESA WorldCover 2021 land-cover rasters for the three global transferability site bounds.
-Author: Yi Yu
+Script: step8.1_download_site_worldcover.py
+Objective: Download ESA WorldCover 2021 land cover rasters within the bounds of the three northern-hemisphere sites.
+Author: Yi Yu (with assistance from Claude)
 Created: 2026-07-23
-Last updated: 2026-08-25
-Inputs: Google Earth Engine project ID and code/global/config/sites_normalized.csv.
-Outputs: One GeoTIFF per site and a provenance manifest CSV in global_transferability/reference/esa_worldcover_2021.
-Usage: python download_site_worldcover.py --project <earth-engine-project> [--overwrite]
-Dependencies: earthengine-api, requests, and certifi; authenticated Google Earth Engine access.
+Last updated: 2026-12-25
+Inputs: Google Earth Engine project ID and the site table of the global pipeline (pipeline/global/config/sites.csv).
+Outputs: One GeoTIFF per site and a provenance manifest CSV in <store>/global_transferability/reference/esa_worldcover_2021.
+Usage: python scripts/analysis/step8.1_download_site_worldcover.py --project <earth-engine-project> [--overwrite]
+Dependencies: earthengine-api, requests, certifi
 """
+
+# Reference only: the paths below point to internal project storage, where this step of the
+# dSMADI study was run, so the script does not run elsewhere as written.
 
 from __future__ import annotations
 
@@ -24,13 +27,14 @@ import ee
 import requests
 
 
+# Default paths and the dataset.
 PROJECT_ROOT = Path("/g/data/ym05/agri_drought")
 DEFAULT_SITE_PATH = (
-    Path("/g/data/ym05/github/yuyi13/dSMADI")
-    / "2_experimental_scripts"
-    / "global_transferability"
+    Path(__file__).resolve().parents[2]
+    / "pipeline"
+    / "global"
     / "config"
-    / "sites_normalized.csv"
+    / "sites.csv"
 )
 DEFAULT_OUTPUT_DIR = (
     PROJECT_ROOT
@@ -48,6 +52,7 @@ CATALOG_URL = (
 )
 
 
+# Command-line options.
 def parse_arguments() -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -80,6 +85,7 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# Read and check the site bounds.
 def read_sites(site_path: Path) -> list[dict[str, Any]]:
     """Read and validate site identifiers, coordinates, and rectangular bounds."""
     required_columns = {
@@ -129,6 +135,7 @@ def read_sites(site_path: Path) -> list[dict[str, Any]]:
     return sites
 
 
+# Number of pixels of a site at 0.001 degrees.
 def pixel_dimensions(site: dict[str, Any]) -> tuple[int, int]:
     """Convert site bounds to exact output-grid dimensions."""
     width_float = (
@@ -151,6 +158,7 @@ def pixel_dimensions(site: dict[str, Any]) -> tuple[int, int]:
     return width, height
 
 
+# Download one file.
 def download_geotiff(url: str, output_path: Path) -> None:
     """Download one GeoTIFF securely and atomically."""
     part_path = output_path.with_suffix(output_path.suffix + ".part")
@@ -183,6 +191,7 @@ def download_geotiff(url: str, output_path: Path) -> None:
     part_path.replace(output_path)
 
 
+# Download every site and write the manifest.
 def main() -> None:
     """Download all configured site rasters and write their provenance manifest."""
     args = parse_arguments()

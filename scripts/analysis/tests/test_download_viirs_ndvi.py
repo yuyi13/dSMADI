@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: test_download_viirs_ndvi_nbar.py
-Objective: Test deterministic date, grid, filename, and raster-validation helpers for the VIIRS downloader.
-Author: Yi Yu
+Script: test_download_viirs_ndvi.py
+Objective: Test the date, grid, file name, raster check and resampling functions of the VIIRS downloader (step 6.1).
+Author: Yi Yu (with assistance from Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Temporary GeoTIFFs and /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/analytic_scripts/1_download_viirs_ndvi_nbar.py.
+Last updated: Unknown
+Inputs: Temporary GeoTIFFs and scripts/analysis/step6.1_download_viirs_ndvi.py.
 Outputs: Pytest pass or failure status.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/tests/test_download_viirs_ndvi_nbar.py
-Dependencies: pytest, rasterio, numpy
+Usage: python -m pytest scripts/analysis/tests/test_download_viirs_ndvi.py
+Dependencies: pytest, rasterio, numpy, earthengine-api, requests
 """
 
 import importlib.util
@@ -20,12 +20,14 @@ import rasterio
 from rasterio.transform import Affine
 
 
-SCRIPT = Path("/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/analytic_scripts/1_download_viirs_ndvi_nbar.py")
+# Load the downloader as a module from the folder above this test.
+SCRIPT = Path(__file__).resolve().parents[1] / "step6.1_download_viirs_ndvi.py"
 SPEC = importlib.util.spec_from_file_location("viirs_downloader", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
+# Days of the first, a complete and the last year.
 def test_dates_for_partial_and_complete_years():
     assert MODULE.dates_for_year(2015)[0] == date(2015, 8, 1)
     assert MODULE.dates_for_year(2015)[-1] == date(2015, 12, 31)
@@ -33,6 +35,7 @@ def test_dates_for_partial_and_complete_years():
     assert MODULE.dates_for_year(2024)[-1] == date(2024, 3, 31)
 
 
+# Grid of the final product.
 def test_target_transform_uses_authoritative_bounds():
     site = {"xmn": "146", "xmx": "147", "ymn": "-35.3", "ymx": "-34.3"}
     assert MODULE.target_transform(site) == Affine(
@@ -45,6 +48,7 @@ def test_target_transform_uses_authoritative_bounds():
     )
 
 
+# Grid of the download.
 def test_intermediate_transform_uses_point_zero_zero_five_degree_grid():
     site = {"xmn": "146", "xmx": "147", "ymn": "-35.3", "ymx": "-34.3"}
     assert MODULE.intermediate_transform(site) == Affine(
@@ -57,6 +61,7 @@ def test_intermediate_transform_uses_point_zero_zero_five_degree_grid():
     )
 
 
+# The request asks for the download grid only.
 def test_download_parameters_request_only_the_intermediate_grid():
     site = {"xmn": "146", "xmx": "147", "ymn": "-35.3", "ymx": "-34.3"}
     parameters = MODULE.intermediate_download_parameters(
@@ -75,6 +80,7 @@ def test_download_parameters_request_only_the_intermediate_grid():
     assert parameters["dimensions"] == [200, 200]
 
 
+# File naming.
 def test_output_path_matches_project_naming(tmp_path):
     output = MODULE.output_path(tmp_path, "Yanco", date(2023, 1, 2))
     assert output == (
@@ -82,6 +88,7 @@ def test_output_path_matches_project_naming(tmp_path):
     )
 
 
+# A correct file passes, including an NDVI of zero.
 def test_validate_raster_accepts_exact_grid_and_zero_ndvi(tmp_path):
     path = tmp_path / "valid.tif"
     transform = Affine(0.001, 0, 146, 0, -0.001, -34.3)
@@ -105,6 +112,7 @@ def test_validate_raster_accepts_exact_grid_and_zero_ndvi(tmp_path):
     assert reason == "ok"
 
 
+# A file from another processing method fails.
 def test_validate_raster_rejects_old_direct_reprojection(tmp_path):
     path = tmp_path / "old_direct_export.tif"
     profile = {
@@ -126,6 +134,7 @@ def test_validate_raster_rejects_old_direct_reprojection(tmp_path):
     assert reason.startswith("processing_version=")
 
 
+# Nearest-neighbour resampling repeats each coarse cell.
 def test_resample_to_final_repeats_intermediate_cells_by_nearest(tmp_path):
     intermediate = tmp_path / "intermediate.tif"
     final = tmp_path / "final.tif"

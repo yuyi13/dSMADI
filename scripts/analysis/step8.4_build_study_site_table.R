@@ -1,20 +1,30 @@
 #!/usr/bin/env Rscript
-# Script: create_all_study_sites_csv.R
-# Objective: Harmonize the 12 Australian and three global study sites and sample their Köppen–Geiger climate classes.
-# Author: Yi Yu (yi.yu.phd@gmail.com)
+# Script: step8.4_build_study_site_table.R
+# Objective: Join the 12 Australian and three northern study sites in one table and add their Köppen–Geiger climate classes.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2026-07-24
-# Last updated: 2026-08-25
-# Inputs: Repository AU/global site CSVs and the external Beck et al. (2023) 1991–2020 Köppen–Geiger GeoTIFF.
-# Outputs: 2_experimental_scripts/global_transferability/config/all_study_sites.csv.
-# Usage: /apps/R/4.5.0/bin/Rscript /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/create_all_study_sites_csv.R
-# Dependencies: R package terra.
+# Last updated: 2026-12-25
+# Inputs: ancillary/study_sites.csv, ancillary/northern_site_metadata.csv, pipeline/global/config/sites.csv, and the 1991–2020 Köppen–Geiger raster of Beck et al. (2023), https://doi.org/10.6084/m9.figshare.21789074.
+# Outputs: ancillary/all_study_sites.csv
+# Usage: Rscript scripts/analysis/step8.4_build_study_site_table.R <Köppen–Geiger raster> [output file]
+# Dependencies: R package terra
 
 library(terra)
 
-PROJECT_ROOT <- "/g/data/ym05/agri_drought"
-REPO_ROOT    <- "/g/data/ym05/github/yuyi13/dSMADI"
-WGS84_CRS    <- "EPSG:4326"
+# Folder of the repository. R writes a space in the path of the script as ~+~.
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+repo_root   <- dirname(dirname(dirname(normalizePath(script_file))))
 
+# The climate raster and, optionally, another output file.
+arguments <- commandArgs(trailingOnly = TRUE)
+if (length(arguments) < 1L) {
+  stop("Name the Köppen–Geiger raster as the first argument.")
+}
+
+WGS84_CRS <- "EPSG:4326"
+
+# Codes of the raster values 1 to 30.
 KG_CODES <- c(
   "Af", "Am", "Aw",
   "BWh", "BWk", "BSh", "BSk",
@@ -23,43 +33,21 @@ KG_CODES <- c(
   "Dfa", "Dfb", "Dfc", "Dfd",
   "ET", "EF"
 )
+
+# Order of the northern sites in the output table.
 GLOBAL_SITE_ORDER <- c("US-Mo3", "CH-Oe2", "CN-Dmn")
 
-australia_site_path <- file.path(
-  REPO_ROOT,
-  "0_ancillary",
-  "au",
-  "0_study_sites.csv"
-)
-global_site_path <- file.path(
-  REPO_ROOT,
-  "2_experimental_scripts",
-  "global_transferability",
-  "config",
-  "sites_normalized.csv"
-)
-global_landsat_path <- file.path(
-  REPO_ROOT,
-  "2_experimental_scripts",
-  "global_transferability",
-  "landsat9_ndvi_final_three_sites_metadata.csv"
-)
-kg_path <- file.path(
-  PROJECT_ROOT,
-  "global_transferability",
-  "reference",
-  "koppen_geiger",
-  "1991_2020",
-  "koppen_geiger_0p1.tif"
-)
-output_path <- file.path(
-  REPO_ROOT,
-  "2_experimental_scripts",
-  "global_transferability",
-  "config",
-  "all_study_sites.csv"
-)
+australia_site_path <- file.path(repo_root, "ancillary", "study_sites.csv")
+global_site_path    <- file.path(repo_root, "pipeline", "global", "config", "sites.csv")
+global_landsat_path <- file.path(repo_root, "ancillary", "northern_site_metadata.csv")
+kg_path             <- arguments[1]
+output_path         <- if (length(arguments) > 1L) {
+  arguments[2]
+} else {
+  file.path(repo_root, "ancillary", "all_study_sites.csv")
+}
 
+# Stop before any reading when an input is missing.
 required_files <- c(
   australia_site_path,
   global_site_path,
@@ -74,6 +62,7 @@ if (length(missing_files) > 0L) {
   )
 }
 
+# Read the site tables and check their columns.
 australia_site_df <- read.csv(
   australia_site_path,
   stringsAsFactors = FALSE,
@@ -125,6 +114,8 @@ if (anyNA(global_order_index)) {
 }
 global_site_df <- global_site_df[global_order_index, , drop = FALSE]
 
+# The Landsat tile of a northern site is the tile of its representative Landsat 9 image. The
+# path and row of the scenes that the global pipeline uses are in its site table.
 global_landsat_df <- read.csv(
   global_landsat_path,
   stringsAsFactors = FALSE,
@@ -181,6 +172,7 @@ global_timezones <- data.frame(
   stringsAsFactors = FALSE
 )
 
+# Bring both tables to the same columns.
 australia_output <- data.frame(
   sitename          = australia_site_df$sitename,
   siteid            = paste0("AU-", australia_site_df$siteid),
@@ -223,6 +215,7 @@ if (
   stop("The harmonized table must contain 15 uniquely identified sites.")
 }
 
+# Read the climate class at each site.
 kg_raster <- rast(kg_path)
 if (!is.lonlat(kg_raster)) {
   stop("The Köppen–Geiger raster must use a longitude/latitude CRS.")

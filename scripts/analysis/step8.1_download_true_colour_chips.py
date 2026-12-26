@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Script: download_global_true_colour_chips.py
-Objective: Download event-period or July Landsat 8/9 true-colour composites for the three global dSMADI figure sites.
-Author: Yi Yu, OpenAI Codex
+Script: step8.1_download_true_colour_chips.py
+Objective: Download Landsat 8 and 9 true-colour composites of the 5 km display windows at the three northern-hemisphere sites, for the event period or for July.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-08-23
-Last updated: 2026-08-25
-Inputs: Requested composite mode/sites, global workflow YAML, selected spatial-window CSV, Earth Engine credentials, and Landsat Collection 2 Level 2 imagery.
-Outputs: Local RGB GeoTIFF chips and a period-specific CSV manifest under the selected output root.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/global_transferability/download_global_true_colour_chips.py [--mode event|july] [--sites SITE ...] [--window-path CSV] [--output-root DIR] [--overwrite]
-Dependencies: earthengine-api, numpy, rasterio, requests, pyyaml
+Last updated: 2026-12-25
+Inputs: Site table, settings and paths file of the global pipeline (pipeline/global/), the selected windows of step 8.2, Earth Engine credentials and Landsat Collection 2 Level 2 imagery.
+Outputs: RGB GeoTIFF chips and a CSV manifest of each period under the chosen output folder.
+Usage: python scripts/analysis/step8.1_download_true_colour_chips.py [--mode event|july] [--sites SITE ...] [--window-path CSV] [--output-root DIR] [--overwrite]
+Dependencies: earthengine-api, numpy, rasterio, requests, pyyaml; global_common (pipeline/global/functions/)
 """
+
+# Reference only: the paths below point to internal project storage, where this step of the
+# dSMADI study was run, so the script does not run elsewhere as written.
 
 from __future__ import annotations
 
@@ -25,14 +28,20 @@ import numpy as np
 import rasterio
 
 
+# Modules and settings of the global pipeline.
 SCRIPT_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_ROOT.parents[1]
-GLOBAL_ROOT = (
-    REPO_ROOT / "2_experimental_scripts" / "global_transferability"
-)
-sys.path.insert(0, str(GLOBAL_ROOT))
+GLOBAL_ROOT = REPO_ROOT / "pipeline" / "global"
+sys.path.insert(0, str(GLOBAL_ROOT / "functions"))
 
-from global_common import atomic_write_csv, load_config, stream_download  # noqa: E402
+from global_common import (  # noqa: E402
+    atomic_write_csv,
+    earth_engine_project,
+    get_site,
+    load_config,
+    stream_download,
+    target_landsat_wrs,
+)
 
 
 CONFIG_PATH = GLOBAL_ROOT / "workflow_config.yaml"
@@ -44,12 +53,14 @@ DEFAULT_WINDOW_PATH = (
     Path("/g/data/ym05/agri_drought/global_transferability/evaluation/modis")
     / "drought_story_spatial_windows.csv"
 )
+# Chip size, export resolution and processing version.
 CHIP_HALF_SIZE_M = 2500.0
 EXPORT_SCALE_M = 30
 NO_DATA_VALUE = -9999.0
 PROCESSING_VERSION = "landsat89_period_median_true_colour_v3_spatial_search"
 
 
+# Site and period of one composite.
 @dataclass(frozen=True)
 class EventSpec:
     """One figure event and its projected display footprint."""
@@ -67,12 +78,14 @@ class EventSpec:
         )
 
 
+# Event periods.
 EVENTS = (
     EventSpec("CH-Oe2", date(2022, 1, 1), date(2022, 12, 31), 32632),
     EventSpec("US-Mo3", date(2023, 1, 1), date(2023, 12, 31), 32615),
     EventSpec("CN-Dmn", date(2021, 1, 1), date(2021, 12, 31), 32647),
 )
 
+# July periods.
 JULY_EVENTS = (
     EventSpec("CH-Oe2", date(2022, 7, 1), date(2022, 7, 31), 32632),
     EventSpec("US-Mo3", date(2023, 7, 1), date(2023, 7, 31), 32615),
@@ -80,6 +93,7 @@ JULY_EVENTS = (
 )
 
 
+# Command-line options.
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
 
@@ -103,7 +117,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gee-project",
         default=None,
-        help="Override the Earth Engine project resolved from workflow_config.yaml.",
+        help="Override the Earth Engine project of the paths file.",
     )
     parser.add_argument(
         "--sites",
@@ -127,6 +141,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# Read the selected windows.
 def load_spatial_windows(
     events: tuple[EventSpec, ...],
     window_path: Path,
@@ -154,6 +169,7 @@ def load_spatial_windows(
     return windows
 
 
+# Region of one chip.
 def event_region(
     event: EventSpec,
     centre_easting_m: float,
@@ -174,6 +190,7 @@ def event_region(
     )
 
 
+# Mask clouds and convert to surface reflectance.
 def mask_and_scale_landsat(image: ee.Image) -> ee.Image:
     """Apply Landsat C2 L2 QA masks and scale RGB surface reflectance."""
 
@@ -198,24 +215,27 @@ def mask_and_scale_landsat(image: ee.Image) -> ee.Image:
     )
 
 
+# Landsat 8 and 9 scenes of one period and region.
 def event_collection(event: EventSpec, region: ee.Geometry) -> ee.ImageCollection:
     """Build the merged Landsat 8/9 event collection for the configured WRS scene."""
 
     config = load_config(CONFIG_PATH)
-    wrs = config["landsat"]["target_wrs"][event.site_id]
+    site = get_site(Path(config["paths"]["site_table"]), event.site_id)
+    wrs_path, wrs_row = target_landsat_wrs(site)
     end_exclusive = event.end + timedelta(days=1)
     filters = ee.Filter.And(
         ee.Filter.date(event.start.isoformat(), end_exclusive.isoformat()),
         ee.Filter.bounds(region),
         ee.Filter.eq("PROCESSING_LEVEL", "L2SP"),
-        ee.Filter.eq("WRS_PATH", int(wrs["path"])),
-        ee.Filter.eq("WRS_ROW", int(wrs["row"])),
+        ee.Filter.eq("WRS_PATH", wrs_path),
+        ee.Filter.eq("WRS_ROW", wrs_row),
     )
     landsat8 = ee.ImageCollection("LANDSAT/LC08/C02/T1_L2").filter(filters)
     landsat9 = ee.ImageCollection("LANDSAT/LC09/C02/T1_L2").filter(filters)
     return landsat8.merge(landsat9).map(mask_and_scale_landsat)
 
 
+# Rewrite the downloaded file with a common format and report its coverage.
 def normalize_download(download_path: Path, output_path: Path) -> dict[str, object]:
     """Rewrite the downloaded image with explicit nodata, compression, and metadata."""
 
@@ -254,6 +274,7 @@ def normalize_download(download_path: Path, output_path: Path) -> dict[str, obje
     }
 
 
+# Composite, download and record one site.
 def download_event(
     event: EventSpec,
     windows: dict[str, dict[str, float]],
@@ -340,12 +361,13 @@ def download_event(
     }
 
 
+# Process the requested sites and write the manifest.
 def main() -> int:
     """Download all true-colour chips and write their manifest."""
 
     args = parse_args()
     config = load_config(CONFIG_PATH)
-    project = args.gee_project or config["earth_engine"]["project"]
+    project = earth_engine_project(config, args.gee_project)
     ee.Initialize(project=project)
     all_events = EVENTS if args.mode == "event" else JULY_EVENTS
     selected_sites = set(args.sites or [event.site_id for event in all_events])

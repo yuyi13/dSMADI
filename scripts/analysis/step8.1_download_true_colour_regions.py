@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Script: download_global_true_colour_full_regions.py
-Objective: Download event-year Landsat 8/9 true-colour composites for the full one-degree regions around the three global dSMADI sites.
-Author: Yi Yu, OpenAI Codex
+Script: step8.1_download_true_colour_regions.py
+Objective: Download Landsat 8 and 9 true-colour composites of the full one-degree regions around the three northern-hemisphere sites for the event periods.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-08-25
-Last updated: 2026-08-25
-Inputs: Global site-bound CSV, Earth Engine credentials, workflow configuration, and Landsat Collection 2 Level 2 imagery.
-Outputs: Cloud-masked RGB GeoTIFF composites and a CSV provenance manifest under the full-region true-colour reference directory.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/global_transferability/download_global_true_colour_full_regions.py [--sites SITE ...] [--overwrite]
-Dependencies: earthengine-api, numpy, rasterio, and the global workflow utilities.
+Last updated: 2026-12-25
+Inputs: Site table, settings and paths file of the global pipeline (pipeline/global/), Earth Engine credentials and Landsat Collection 2 Level 2 imagery.
+Outputs: Cloud-masked RGB GeoTIFF composites and a CSV manifest under the full-region true-colour folder.
+Usage: python scripts/analysis/step8.1_download_true_colour_regions.py [--sites SITE ...] [--overwrite]
+Dependencies: earthengine-api, numpy, rasterio; global_common (pipeline/global/functions/)
 """
+
+# Reference only: the paths below point to internal project storage, where this step of the
+# dSMADI study was run, so the script does not run elsewhere as written.
 
 from __future__ import annotations
 
@@ -26,28 +29,34 @@ import rasterio
 from rasterio.enums import Resampling
 
 
+# Modules and settings of the global pipeline.
 SCRIPT_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_ROOT.parents[1]
-GLOBAL_ROOT = (
-    REPO_ROOT / "2_experimental_scripts" / "global_transferability"
-)
-sys.path.insert(0, str(GLOBAL_ROOT))
+GLOBAL_ROOT = REPO_ROOT / "pipeline" / "global"
+sys.path.insert(0, str(GLOBAL_ROOT / "functions"))
 
-from global_common import atomic_write_csv, load_config, stream_download  # noqa: E402
+from global_common import (  # noqa: E402
+    atomic_write_csv,
+    earth_engine_project,
+    load_config,
+    stream_download,
+)
 
 
 CONFIG_PATH = GLOBAL_ROOT / "workflow_config.yaml"
-SITE_PATH = GLOBAL_ROOT / "config" / "sites_normalized.csv"
+SITE_PATH = GLOBAL_ROOT / "config" / "sites.csv"
 DEFAULT_OUTPUT_ROOT = (
     Path("/g/data/ym05/agri_drought/global_transferability/reference")
     / "true_colour_full_regions"
 )
+# Export resolution, scaling and processing version.
 EXPORT_SCALE_M = 60
 REFLECTANCE_SCALE = 10000
 NO_DATA_VALUE = -9999
 PROCESSING_VERSION = "landsat89_event_median_true_colour_full_region_v1"
 
 
+# Site and period of one composite.
 @dataclass(frozen=True)
 class EventSpec:
     """One drought event and its preferred projected output CRS."""
@@ -66,6 +75,7 @@ class EventSpec:
         )
 
 
+# Event periods.
 EVENTS = (
     EventSpec("CH-Oe2", date(2022, 1, 1), date(2022, 12, 31), 32632),
     EventSpec("US-Mo3", date(2023, 1, 1), date(2023, 12, 31), 32615),
@@ -73,6 +83,7 @@ EVENTS = (
 )
 
 
+# Command-line options.
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
 
@@ -90,7 +101,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gee-project",
         default=None,
-        help="Override the Earth Engine project in workflow_config.yaml.",
+        help="Override the Earth Engine project of the paths file.",
     )
     parser.add_argument(
         "--sites",
@@ -108,6 +119,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# Read the region bounds.
 def load_site_bounds(site_path: Path) -> dict[str, dict[str, float]]:
     """Read the configured full-region bounds keyed by site ID."""
 
@@ -124,6 +136,7 @@ def load_site_bounds(site_path: Path) -> dict[str, dict[str, float]]:
     }
 
 
+# Region geometry.
 def full_region(bounds: dict[str, float]) -> ee.Geometry:
     """Construct the configured WGS84 rectangular region."""
 
@@ -139,6 +152,7 @@ def full_region(bounds: dict[str, float]) -> ee.Geometry:
     )
 
 
+# Mask clouds and convert to surface reflectance.
 def mask_and_scale_landsat(image: ee.Image) -> ee.Image:
     """Apply Collection 2 masks and convert the RGB bands to reflectance."""
 
@@ -163,6 +177,7 @@ def mask_and_scale_landsat(image: ee.Image) -> ee.Image:
     )
 
 
+# Landsat 8 and 9 scenes of one period and region.
 def event_collection(event: EventSpec, region: ee.Geometry) -> ee.ImageCollection:
     """Build the Landsat 8/9 collection intersecting the complete region."""
 
@@ -177,6 +192,7 @@ def event_collection(event: EventSpec, region: ee.Geometry) -> ee.ImageCollectio
     return landsat8.merge(landsat9).map(mask_and_scale_landsat)
 
 
+# Rewrite the downloaded file with a common format and report its coverage.
 def normalize_download(download_path: Path, output_path: Path) -> dict[str, object]:
     """Normalize nodata, compression, band metadata, and raster overviews."""
 
@@ -221,6 +237,7 @@ def normalize_download(download_path: Path, output_path: Path) -> dict[str, obje
     }
 
 
+# Metadata of a file that already exists.
 def existing_metadata(output_path: Path) -> dict[str, object]:
     """Read validation metadata from an existing output."""
 
@@ -235,6 +252,7 @@ def existing_metadata(output_path: Path) -> dict[str, object]:
         }
 
 
+# Composite, download and record one site.
 def download_event(
     event: EventSpec,
     bounds: dict[str, float],
@@ -315,12 +333,13 @@ def download_event(
     }
 
 
+# Process the requested sites and write the manifest.
 def main() -> int:
     """Download the requested full-region composites and write the manifest."""
 
     args = parse_args()
     config = load_config(CONFIG_PATH)
-    project = args.gee_project or config["earth_engine"]["project"]
+    project = earth_engine_project(config, args.gee_project)
     ee.Initialize(project=project)
     selected_sites = set(args.sites or [event.site_id for event in EVENTS])
     events = tuple(event for event in EVENTS if event.site_id in selected_sites)

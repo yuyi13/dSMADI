@@ -1,13 +1,16 @@
 #!/usr/bin/env Rscript
-# Script: select_global_drought_story_windows.R
-# Objective: Select cropland-dominant 5 km dSMADI display windows with strong monthly coverage near three FLUXNET towers.
-# Author: Yi Yu, OpenAI Codex
+# Script: step8.2_select_drought_event_windows.R
+# Objective: Select, near each of three northern-hemisphere cropland towers, the cropland-dominated 5 km window with the best monthly coverage of 100 m dSMADI over a 12-month period, for display.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-08-23
-# Last updated: 2026-08-25
-# Inputs: Normalized site coordinates, daily gap-filled MODIS dSMADI GeoTIFFs, and ESA WorldCover 2021 rasters.
-# Outputs: Selected-window and candidate-window CSV files under global_transferability/evaluation/modis.
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/global_transferability/select_global_drought_story_windows.R
-# Dependencies: R package terra; R base packages stats and utils
+# Last updated: 2026-12-25
+# Inputs: Site table of the global pipeline (pipeline/global/config/sites.csv); daily gap-filled MODIS dSMADI GeoTIFFs; ESA WorldCover 2021 rasters.
+# Outputs: drought_story_spatial_windows.csv and drought_story_spatial_window_candidates.csv under <store>/global_transferability/evaluation/modis/.
+# Usage: Rscript scripts/analysis/step8.2_select_drought_event_windows.R
+# Dependencies: R package terra; base R packages stats and utils
+
+# Reference only: the paths below point to internal project storage, where this step of the
+# dSMADI study was run, so the script does not run elsewhere as written.
 
 options(stringsAsFactors = FALSE)
 
@@ -15,6 +18,8 @@ if (!requireNamespace("terra", quietly = TRUE)) {
   stop("The terra package is required.")
 }
 
+# Window of 5 km at 100 m, searched up to 2.4 km from the tower in 100 m steps; at least 60 per cent
+# cropland (WorldCover class 40) where possible.
 NDVI_SOURCE        <- "modis"
 CHIP_SIZE_M        <- 5000
 CHIP_RES_M         <- 100
@@ -23,7 +28,13 @@ SEARCH_STEP_M      <- 100
 CROPLAND_CLASS     <- 40
 CROPLAND_THRESHOLD <- 0.60
 
-site_path <- "/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/config/sites_normalized.csv"
+# Site table of this repository, found from the place of this script. R writes a space in the path
+# of the script as ~+~.
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+site_path   <- file.path(dirname(script_file), "..", "..", "pipeline", "global", "config", "sites.csv")
+
+# Input and output paths.
 index_root <- file.path(
   "/scratch/os22/yy4778/agri_drought/global/indices/highres/gapfilled",
   NDVI_SOURCE
@@ -42,6 +53,7 @@ candidate_path <- file.path(
   "drought_story_spatial_window_candidates.csv"
 )
 
+# Sites, 12-month periods and UTM zones.
 events <- data.frame(
   site_id     = c("CH-Oe2", "US-Mo3", "CN-Dmn"),
   event_start = as.Date(c("2022-01-01", "2023-01-01", "2021-03-01")),
@@ -49,16 +61,19 @@ events <- data.frame(
   utm_epsg    = c(32632L, 32615L, 32647L)
 )
 
+# Stop when a required file is missing.
 assert_file <- function(path) {
   if (!file.exists(path)) {
     stop("Missing required file: ", path)
   }
 }
 
+# The 12 months of a period.
 month_sequence <- function(event_start) {
   seq.Date(event_start, by = "1 month", length.out = 12L)
 }
 
+# Daily dSMADI files of one month.
 find_monthly_files <- function(site_id, month_start) {
   root <- file.path(index_root, site_id, "smadi_log")
   pattern <- sprintf("%s[0-9]{2}\\.tif$", format(month_start, "%Y%m"))
@@ -70,6 +85,7 @@ find_monthly_files <- function(site_id, month_start) {
   ))
 }
 
+# The 100 m UTM grid around a tower that holds every candidate window.
 make_search_grid <- function(site_row, utm_epsg) {
   tower_wgs84 <- terra::vect(
     data.frame(lon = site_row$lon, lat = site_row$lat),
@@ -92,6 +108,7 @@ make_search_grid <- function(site_row, utm_epsg) {
   list(template = template, tower_xy = tower_xy)
 }
 
+# Pixels with at least one value in a month.
 monthly_finite_mask <- function(site_id, month_start, search_template) {
   files <- find_monthly_files(site_id, month_start)
   if (length(files) == 0) {
@@ -116,6 +133,7 @@ monthly_finite_mask <- function(site_id, month_start, search_template) {
   terra::as.matrix(finite_mask, wide = TRUE)
 }
 
+# Cumulative sums, so that the sum of any rectangle needs four look-ups.
 integral_matrix <- function(values) {
   row_cumulative <- t(apply(values, 1, cumsum))
   cumulative <- apply(row_cumulative, 2, cumsum)
@@ -128,6 +146,7 @@ integral_matrix <- function(values) {
   padded
 }
 
+# Sum within one rectangle.
 rectangle_sum <- function(integral, row_start, row_end, col_start, col_end) {
   integral[row_end + 1L, col_end + 1L] -
     integral[row_start, col_end + 1L] -
@@ -135,6 +154,8 @@ rectangle_sum <- function(integral, row_start, row_end, col_start, col_end) {
     integral[row_start, col_start]
 }
 
+# Coverage, cropland share and distance from the tower of every candidate window, combined into a
+# score.
 score_candidates <- function(monthly_masks, crop_mask) {
   monthly_integrals <- lapply(monthly_masks, integral_matrix)
   crop_integral <- integral_matrix(crop_mask)
@@ -219,6 +240,7 @@ score_candidates <- function(monthly_masks, crop_mask) {
   candidates
 }
 
+# Among windows with enough cropland, prefer those without empty months and with the best coverage.
 select_candidate <- function(candidates) {
   maximum_cropland <- max(candidates$cropland_fraction)
   effective_threshold <- min(
@@ -226,8 +248,7 @@ select_candidate <- function(candidates) {
     maximum_cropland - 0.02
   )
   eligible <- candidates[
-    candidates$cropland_fraction >= effective_threshold,
-    ,
+    candidates$cropland_fraction >= effective_threshold, ,
     drop = FALSE
   ]
   ordering <- order(
@@ -244,6 +265,7 @@ select_candidate <- function(candidates) {
   selected
 }
 
+# Run the search for one site and compare the selection with the window centred on the tower.
 search_site <- function(event, site_row) {
   message("Searching spatial windows for ", event$site_id, "...")
   search_grid <- make_search_grid(site_row, event$utm_epsg)
@@ -275,8 +297,7 @@ search_site <- function(event, site_row) {
   selected <- select_candidate(candidates)
   centred <- candidates[
     candidates$offset_easting_m == 0 &
-      candidates$offset_northing_m == 0,
-    ,
+      candidates$offset_northing_m == 0, ,
     drop = FALSE
   ]
 
@@ -313,6 +334,7 @@ search_site <- function(event, site_row) {
   list(selected = selected, candidates = candidates)
 }
 
+# Search all sites and write the two tables.
 run <- function() {
   assert_file(site_path)
   dir.create(output_root, recursive = TRUE, showWarnings = FALSE)
@@ -321,8 +343,7 @@ run <- function() {
   for (site_index in seq_len(nrow(events))) {
     event <- events[site_index, , drop = FALSE]
     site <- site_table[
-      site_table$site_id == event$site_id,
-      ,
+      site_table$site_id == event$site_id, ,
       drop = FALSE
     ]
     if (nrow(site) != 1) {
@@ -380,6 +401,7 @@ run <- function() {
   invisible(0L)
 }
 
+# Return a non-zero exit status on error.
 status <- tryCatch(
   run(),
   error = function(error) {

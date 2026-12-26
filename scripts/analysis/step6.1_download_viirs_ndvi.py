@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Script: 1_download_viirs_ndvi_nbar.py
-Objective: Download VIIRS NDVI at 0.005 degrees and resample it locally onto the existing 0.001-degree MODIS grids.
-Author: Yi Yu
+Script: step6.1_download_viirs_ndvi.py
+Objective: Download VIIRS NDVI at 0.005 degrees for one tower tile and year and resample it onto the 0.001 degree MODIS grid.
+Author: Yi Yu (with assistance from Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Site index, year, Earth Engine project, and /g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv.
-Outputs: Daily VIIRS NDVI GeoTIFFs and per-site-year inventory CSV files under /scratch/os22/yy4778.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/analytic_scripts/1_download_viirs_ndvi_nbar.py --site-index 12 --year 2023
+Last updated: 2026-12-25
+Inputs: Site index, year, Earth Engine project and the site table ancillary/study_sites.csv.
+Outputs: Daily VIIRS NDVI GeoTIFFs and one inventory CSV file per site and year.
+Usage: python scripts/analysis/step6.1_download_viirs_ndvi.py --site-index 12 --year 2023
 Dependencies: earthengine-api, requests, rasterio, numpy
 """
+
+# Reference only: the paths below point to internal project storage, where this step of the
+# dSMADI study was run, so the script does not run elsewhere as written.
 
 import argparse
 import csv
@@ -26,6 +29,7 @@ from rasterio.transform import Affine
 from rasterio.warp import Resampling, reproject
 
 
+# Period, collection, bands, grids and the default paths.
 DOWNLOAD_START = date(2015, 8, 1)
 DOWNLOAD_END = date(2024, 3, 31)
 COLLECTION = "NASA/VIIRS/002/VNP43IA4"
@@ -37,14 +41,13 @@ GRID_SIZE = 1000
 INTERMEDIATE_PIXEL_SIZE = 0.005
 INTERMEDIATE_GRID_SIZE = 200
 PROCESSING_VERSION = "wgs84_0p005_to_0p001_nearest_v1"
-DEFAULT_SITE_CSV = Path(
-    "/g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv"
-)
+DEFAULT_SITE_CSV = Path(__file__).resolve().parents[2] / "ancillary" / "study_sites.csv"
 DEFAULT_OUTPUT_ROOT = Path(
     "/scratch/os22/yy4778/agri_drought/2_viirs_ndvi_nbar"
 )
 
 
+# Days of one year within the download period.
 def dates_for_year(year: int) -> list[date]:
     """Return dates in one year clipped to the approved archive period."""
     start = max(DOWNLOAD_START, date(year, 1, 1))
@@ -57,6 +60,7 @@ def dates_for_year(year: int) -> list[date]:
     ]
 
 
+# Row of the site table for a site index.
 def read_site(site_csv: Path, site_index: int) -> dict[str, str]:
     """Read one 1-based site row from the authoritative project CSV."""
     with site_csv.open(newline="", encoding="utf-8") as handle:
@@ -68,6 +72,7 @@ def read_site(site_csv: Path, site_index: int) -> dict[str, str]:
     return sites[site_index - 1]
 
 
+# Affine transform of the 0.001 degree grid of a tile.
 def target_transform(site: dict[str, str]) -> Affine:
     """Build the exact 0.001-degree affine transform for a site."""
     return Affine(
@@ -80,6 +85,7 @@ def target_transform(site: dict[str, str]) -> Affine:
     )
 
 
+# Affine transform of the 0.005 degree download grid.
 def intermediate_transform(site: dict[str, str]) -> Affine:
     """Build the intermediate 0.005-degree WGS84 affine transform."""
     return Affine(
@@ -92,6 +98,7 @@ def intermediate_transform(site: dict[str, str]) -> Affine:
     )
 
 
+# File name of one day.
 def output_path(
     output_root: Path,
     sitename: str,
@@ -105,6 +112,7 @@ def output_path(
     )
 
 
+# Earth Engine request on the download grid.
 def intermediate_download_parameters(
     site: dict[str, str],
     day: date,
@@ -124,6 +132,7 @@ def intermediate_download_parameters(
     }
 
 
+# Check the grid, type, processing version and values of a file.
 def validate_raster(
     path: Path,
     site: dict[str, str],
@@ -167,6 +176,7 @@ def validate_raster(
     return True, "ok"
 
 
+# Nearest-neighbour resampling onto the tile grid.
 def resample_to_final(
     intermediate_path: Path,
     final_path: Path,
@@ -242,6 +252,7 @@ def resample_to_final(
             )
 
 
+# NDVI image of one day.
 def build_viirs_ndvi(
     day: date,
     site: dict[str, str],
@@ -279,6 +290,7 @@ def build_viirs_ndvi(
     )
 
 
+# Download, resample and check one day, with repeated attempts.
 def download_with_retry(
     url: str,
     destination: Path,
@@ -306,6 +318,7 @@ def download_with_retry(
             time.sleep(2 ** (attempt + 1))
 
 
+# One row of the inventory.
 def _inventory_row(
     day: date,
     site: dict[str, str],
@@ -326,6 +339,7 @@ def _inventory_row(
     }
 
 
+# Write the inventory.
 def _write_inventory(
     rows: list[dict[str, object]],
     destination: Path,
@@ -350,6 +364,7 @@ def _write_inventory(
     os.replace(temporary, destination)
 
 
+# Download every day of a site and year in parallel.
 def download_site_year(
     site_index: int,
     year: int,
@@ -461,6 +476,7 @@ def download_site_year(
     return 1 if failed else 0
 
 
+# Command-line options.
 def parse_args() -> argparse.Namespace:
     """Parse one site-year downloader invocation."""
     parser = argparse.ArgumentParser(
@@ -488,6 +504,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# Entry point.
 def main() -> int:
     """Validate CLI arguments and run one site-year download."""
     args = parse_args()
