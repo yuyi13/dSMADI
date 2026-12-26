@@ -1,0 +1,31 @@
+# Paths and Earth Engine project of the global workflow.
+#
+# Copy this file to config/paths.yaml and fill it in, or keep the copy elsewhere and name it
+# in the environment variable DSMADI_PATHS. Git ignores config/paths.yaml. The three output
+# folders and the Earth Engine project are always needed and the folders must be absolute
+# paths. The entries marked optional can keep their placeholder until a step asks for them.
+
+paths:
+  # Large working store: downloads, prepared rasters, fused series, indices, and inventories.
+  scratch_root: /path/to/dsmadi/work
+  # Tower series, evaluation tables, audit reports, and provenance files.
+  result_root: /path/to/dsmadi/results
+  # Figures of step 6.2.
+  figure_root: /path/to/dsmadi/figures
+
+  # Optional, for the 100 m index (step 4.1): a Git clone of
+  # https://github.com/yuyi13/ubESTARFM.
+  ubestarfm_repo: /path/to/ubESTARFM
+  # Optional, for the evaluation at a tower (step 2.3): monthly broadband emissivity rasters
+  # global_emis_broadband_YYYYMM01.tif. They are read only for a site without rows in
+  # config/emissivity_monthly.csv.
+  emissivity_root: /path/to/broadband_emissivity/monthly
+  # Optional, for the evaluation at a tower: the folder with the FLUXNET archives. Without
+  # this entry the steps look in pipeline/fluxnet/outputs/archives, where the FLUXNET
+  # pipeline keeps them.
+  # fluxnet_root: /path/to/fluxnet/archives
+
+earth_engine:
+  # Google Cloud project that is registered for Earth Engine. The option --gee-project
+  # replaces it for one run.
+  project: your-earth-engine-project

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 05_prepare_landsat.py
-Objective: Derive target-WRS Landsat NDVI and LST, align them to 0.001 degrees, and interpolate requested fusion pair dates.
-Author: Yi Yu, OpenAI Codex
+Script: step2.4_prepare_landsat.py
+Objective: Derive Landsat NDVI and LST for the target path and row of one site and align them to the 0.001 degree grid.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Raw Landsat scene GeoTIFFs, raw scene inventories, site ID, date range, and optional pair-date file.
-Outputs: Native and aligned NDVI/LST rasters, optional pair-date rasters, and scene inventories.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/05_prepare_landsat.py --site-id US-Mo3 --start-date 2023-06-01 --end-date 2023-06-30
-Dependencies: numpy, rasterio, pyyaml
+Last updated: 2026-12-25
+Inputs: Raw Landsat scenes and inventories of step 1.2, and an optional list of pair dates.
+Outputs: <scratch_root>/prepared/landsat/<site>/<ndvi|lst>/ and <scratch_root>/inventory/prepared/.
+Usage: python pipeline/global/step2.4_prepare_landsat.py --site-id US-Mo3 [--dry-run-selection] [--overwrite]
+Dependencies: numpy, pyyaml, rasterio
 """
 
 from __future__ import annotations
@@ -26,13 +26,18 @@ import numpy as np
 import rasterio
 from rasterio.warp import Resampling, reproject
 
-from gee_products import (
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from gee_products import (  # noqa: E402
     LANDSAT_LST_OFFSET,
     LANDSAT_LST_SCALE,
     LANDSAT_SR_OFFSET,
     LANDSAT_SR_SCALE,
 )
-from global_common import (
+from global_common import (  # noqa: E402
+    DOWNLOAD_END,
+    DOWNLOAD_START,
     GridSpec,
     Site,
     atomic_write_csv,
@@ -44,7 +49,6 @@ from global_common import (
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 PROCESSING_VERSION = "landsat_c2_l2_target_wrs_0p001_v2"
 INVENTORY_FIELDS = [
@@ -578,8 +582,8 @@ def read_pair_dates(path: Path) -> list[date]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site-id", required=True)
-    parser.add_argument("--start-date", type=date.fromisoformat, required=True)
-    parser.add_argument("--end-date", type=date.fromisoformat, required=True)
+    parser.add_argument("--start-date", type=date.fromisoformat, default=DOWNLOAD_START)
+    parser.add_argument("--end-date", type=date.fromisoformat, default=DOWNLOAD_END)
     parser.add_argument("--pair-dates-file", type=Path)
     parser.add_argument("--dry-run-selection", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
@@ -591,14 +595,11 @@ def main() -> int:
     if args.start_date > args.end_date:
         raise ValueError("--start-date must not follow --end-date.")
     config = load_config(CONFIG_PATH)
-    site = get_site(
-        Path(config["paths"]["source_site_csv"]),
-        args.site_id,
-    )
+    site = get_site(Path(config["paths"]["site_table"]), args.site_id)
     scratch_root = Path(config["paths"]["scratch_root"])
     raw_inventory_root = scratch_root / "inventory" / "raw"
     output_root = scratch_root / "prepared" / "landsat"
-    wrs_path, wrs_row = target_landsat_wrs(config, site.site_id)
+    wrs_path, wrs_row = target_landsat_wrs(site)
     all_scene_rows = collect_raw_scene_rows(
         raw_inventory_root,
         site.site_id,

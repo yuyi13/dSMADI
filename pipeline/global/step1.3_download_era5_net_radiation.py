@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 02_download_era5_netrad.py
-Objective: Extract daily ERA5-Land net radiation at each tower's 10:00 local-solar target through Earth Engine.
-Author: Yi Yu, OpenAI Codex
+Script: step1.3_download_era5_net_radiation.py
+Objective: Extract daily ERA5-Land net radiation at 10:00 local solar time at one tower from Earth Engine.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-26
-Last updated: 2026-08-25
-Inputs: Workflow YAML, site ID, date interval or year, and an authenticated Earth Engine project.
-Outputs: Per-site/year ERA5-Land point CSVs and daily raw-inventory CSV files.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/02_download_era5_netrad.py --site-id CH-Oe2 --year 2020
-Dependencies: earthengine-api, pyyaml, Python standard library
+Last updated: 2026-12-25
+Inputs: workflow_config.yaml, the paths file, the site table, and an Earth Engine login.
+Outputs: <scratch_root>/raw/gee/era5_netrad/<site>/<year>/ and <scratch_root>/inventory/raw/.
+Usage: python pipeline/global/step1.3_download_era5_net_radiation.py --site-id CH-Oe2 [--year 2020]
+Dependencies: earthengine-api, numpy, pyyaml, rasterio
 """
 
 from __future__ import annotations
@@ -23,18 +23,21 @@ import time
 
 import ee
 
-from global_common import (
-    DOWNLOAD_END,
-    DOWNLOAD_START,
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from global_common import (  # noqa: E402
+    Site,
     atomic_write_csv,
-    dates_for_year,
+    block_label,
+    earth_engine_project,
     get_site,
     load_config,
     local_solar_target_utc,
+    requested_blocks,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 PROCESSING_VERSION = "era5_land_hourly_netrad_v1"
 DATASET_ID = "ECMWF/ERA5_LAND/HOURLY"
@@ -315,7 +318,10 @@ def inventory_rows(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Extract the net radiation of one site. Without --year or dates the step "
+        "covers the whole download period of workflow_config.yaml, year by year."
+    )
     parser.add_argument("--site-id", required=True)
     parser.add_argument("--year", type=int)
     parser.add_argument("--start-date", type=date.fromisoformat)
@@ -325,61 +331,29 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def requested_days(args: argparse.Namespace) -> list[date]:
-    """Resolve and validate one clipped year or explicit date interval."""
-    if args.year is not None:
-        if args.start_date is not None or args.end_date is not None:
-            raise ValueError("--year cannot be combined with date bounds.")
-        days = dates_for_year(args.year)
-    else:
-        if args.start_date is None or args.end_date is None:
-            raise ValueError("Provide --year or both date bounds.")
-        if args.start_date > args.end_date:
-            raise ValueError("--start-date must not follow --end-date.")
-        start = max(args.start_date, DOWNLOAD_START)
-        end = min(args.end_date, DOWNLOAD_END)
-        days = (
-            [
-                start + timedelta(days=offset)
-                for offset in range((end - start).days + 1)
-            ]
-            if start <= end
-            else []
-        )
-    if not days:
-        raise ValueError("Requested interval does not overlap the buffer.")
-    return days
-
-
-def main() -> int:
-    args = parse_args()
-    config = load_config(CONFIG_PATH)
-    site = get_site(
-        Path(config["paths"]["source_site_csv"]),
-        args.site_id,
-    )
-    days = requested_days(args)
-    project = args.gee_project or config["earth_engine"]["project"]
-    ee.Initialize(project=project)
-    scale_m = int(config["era5_netrad"]["scale_m"])
-    retries = int(config["earth_engine"]["retries"])
-    scratch_root = Path(config["paths"]["scratch_root"])
-    period_label = (
-        str(args.year)
-        if args.year is not None
-        else f"{days[0]:%Y%m%d}_{days[-1]:%Y%m%d}"
-    )
+def download_block(
+    site: Site,
+    start: date,
+    end: date,
+    scratch_root: Path,
+    scale_m: int,
+    retries: int,
+    overwrite: bool,
+) -> int:
+    """Extract one block of days, write its table and inventory, and count the missing days."""
+    days = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+    label = block_label(start, end)
     table_path = (
         scratch_root
         / "raw"
         / "gee"
         / "era5_netrad"
         / site.site_id
-        / f"{days[0]:%Y}"
-        / f"era5_netrad_{site.site_id}_{period_label}.csv"
+        / f"{start:%Y}"
+        / f"era5_netrad_{site.site_id}_{label}.csv"
     )
     valid, _ = validate_daily_table(table_path, set(days))
-    reused = valid and not args.overwrite
+    reused = valid and not overwrite
     if reused:
         rows = read_daily_table(table_path)
     else:
@@ -390,15 +364,37 @@ def main() -> int:
         scratch_root
         / "inventory"
         / "raw"
-        / f"era5_netrad_{site.site_id}_{period_label}.csv"
+        / f"era5_netrad_{site.site_id}_{label}.csv"
     )
     atomic_write_csv(inventory, inventory_path, INVENTORY_FIELDS)
-    failures = sum(row["status"] == "missing_source" for row in inventory)
+    missing = sum(row["status"] == "missing_source" for row in inventory)
     print(
-        f"ERA5-Land {site.site_id} {days[0]} to {days[-1]}: "
-        f"{len(rows)} rows, missing={failures}; table={table_path}"
+        f"ERA5-Land {site.site_id} {start} to {end}: "
+        f"{len(rows)} rows, missing={missing}; table={table_path}",
+        flush=True,
     )
-    return 1 if failures else 0
+    return missing
+
+
+def main() -> int:
+    args = parse_args()
+    config = load_config(CONFIG_PATH)
+    site = get_site(Path(config["paths"]["site_table"]), args.site_id)
+    blocks = requested_blocks(args.year, args.start_date, args.end_date)
+    ee.Initialize(project=earth_engine_project(config, args.gee_project))
+    missing = sum(
+        download_block(
+            site,
+            start,
+            end,
+            Path(config["paths"]["scratch_root"]),
+            int(config["era5_netrad"]["scale_m"]),
+            int(config["earth_engine"]["retries"]),
+            args.overwrite,
+        )
+        for start, end in blocks
+    )
+    return 1 if missing else 0
 
 
 if __name__ == "__main__":

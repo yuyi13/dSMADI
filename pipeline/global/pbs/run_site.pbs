@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Script: run_site.pbs
+# Objective: Run one or more stages of run_site.py as a PBS job.
+# Author: Yi Yu (with assistance from Codex and Claude)
+# Created: 2026-06-20
+# Last updated: 2026-12-25
+# Inputs: SITE_ID and STAGE; optional SCALE, NDVI_SOURCE, OVERWRITE, DSMADI_PATHS, and DSMADI_SETUP; the paths file.
+# Outputs: The outputs of the stages and a job log; exit status of the first step that fails.
+# Usage: qsub -P <project> -l storage=<storage>,ncpus=8,mem=64GB,walltime=12:00:00 -v SITE_ID=US-Mo3,SCALE=highres,STAGE=fill pipeline/global/pbs/run_site.pbs
+# Requirements: PBS Pro and the environment of the workflow; internet access for the stage download
+#PBS -q normal
+#PBS -l ncpus=1
+#PBS -l mem=16GB
+#PBS -l walltime=04:00:00
+#PBS -r y
+#PBS -j oe
+
+set -euo pipefail
+
+: "${SITE_ID:?Set SITE_ID to a site of config/sites.csv}"
+: "${STAGE:?Set STAGE to one or more stages, for example fill or \"index audit\"}"
+
+# A shell file can prepare the environment of the job, for example load modules, activate a
+# Python environment, and set DSMADI_PYTHON and DSMADI_RSCRIPT.
+if [[ -n "${DSMADI_SETUP:-}" ]]; then
+  set +u
+  source "${DSMADI_SETUP}"
+  set -u
+fi
+
+# PBS starts a job in the home folder and copies the template, so the repository is named by
+# DSMADI_REPO or is the folder of the submission.
+REPOSITORY="${DSMADI_REPO:-${PBS_O_WORKDIR:-$(pwd)}}"
+export NUMBA_NUM_THREADS="${PBS_NCPUS:-1}"
+
+# STAGE can hold several names, so it is split into words.
+read -r -a STAGES <<< "${STAGE}"
+COMMAND=(
+  "${DSMADI_PYTHON:-python3}" "${REPOSITORY}/pipeline/global/run_site.py"
+  --site-id "${SITE_ID}"
+  --scale "${SCALE:-moderate}"
+  --ndvi-source "${NDVI_SOURCE:-modis}"
+  --stage "${STAGES[@]}"
+)
+if [[ "${OVERWRITE:-false}" == "true" ]]; then
+  COMMAND+=(--overwrite)
+fi
+"${COMMAND[@]}"

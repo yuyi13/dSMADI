@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 15_audit_smadi_inputs.py
-Objective: Audit native 5 km SG-filled LST and NDVI inputs before SMADI processing.
-Author: Yi Yu, OpenAI Codex
+Script: step3.2_audit_index_inputs.py
+Objective: Check the gap-filled 5 km LST and NDVI series before the index calculation.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-28
-Last updated: 2026-08-25
-Inputs: Raw 0.05-degree daily rasters, SMADI-input inventories, SG-filled rasters, masks, sites, and workflow configuration.
-Outputs: A combination-level audit CSV under the configured result root.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/15_audit_smadi_inputs.py --ndvi-source modis
-Dependencies: numpy, rasterio, pyyaml
+Last updated: 2026-12-25
+Inputs: Raw 0.05 degree rasters (step 1.2) and gap-filled rasters, masks, and inventories (step 3.1).
+Outputs: <result_root>/smadi_input_audit.csv, or smadi_input_audit_<site>.csv for one site; exit status 1 when a check fails.
+Usage: python pipeline/global/step3.2_audit_index_inputs.py [--site-id US-Mo3] [--ndvi-source modis|viirs|all]
+Dependencies: numpy, pyyaml, rasterio
 """
 
 from __future__ import annotations
@@ -23,16 +23,18 @@ import sys
 import numpy as np
 import rasterio
 
-from global_common import (
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from global_common import (  # noqa: E402
     GridSpec,
     Site,
     atomic_write_csv,
     load_config,
-    load_sites,
+    select_sites,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 DEFAULT_PROCESSING_VERSION = "sg_gapfill_smadi_0p05_v1"
 PROCESSING_VERSIONS = {
@@ -271,6 +273,7 @@ def audit_combination(
 def parse_args() -> argparse.Namespace:
     """Parse the NDVI-source scope for the native-input audit."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--site-id", help="one site; without it all sites of the table")
     parser.add_argument(
         "--ndvi-source",
         choices=("modis", "viirs", "all"),
@@ -284,7 +287,7 @@ def main() -> int:
     args = parse_args()
     config = load_config(CONFIG_PATH)
     scratch_root = Path(config["paths"]["scratch_root"])
-    sites = load_sites(Path(config["paths"]["source_site_csv"]))
+    sites = select_sites(config, args.site_id)
     start = date.fromisoformat(str(config["dates"]["download_start"]))
     end = date.fromisoformat(str(config["dates"]["download_end"]))
     ndvi_series = {
@@ -304,9 +307,10 @@ def main() -> int:
         for series in audit_series
         for site in sites
     ]
+    suffix = "" if args.site_id is None else f"_{args.site_id}"
     output_path = (
         Path(config["paths"]["result_root"])
-        / "smadi_input_audit.csv"
+        / f"smadi_input_audit{suffix}.csv"
     )
     atomic_write_csv(
         rows,
@@ -330,4 +334,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(2)

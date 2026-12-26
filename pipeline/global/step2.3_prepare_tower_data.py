@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 04_prepare_fluxnet.py
-Objective: Extract tower variables, radiometric LST, soil moisture, and ERA5-Land-supported ET inputs.
-Author: Yi Yu, OpenAI Codex
+Script: step2.3_prepare_tower_data.py
+Objective: Extract daily tower soil moisture, radiometric LST, and evapotranspiration inputs at 10:00 local solar time.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Validated FLUXNET archives, ERA5-Land point tables, and monthly broadband emissivity rasters.
-Outputs: Monthly emissivity and daily tower tables with ERA5-Land net-radiation provenance.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/04_prepare_fluxnet.py [--emissivity-only]
-Dependencies: numpy, rasterio, pyyaml
+Last updated: 2026-12-25
+Inputs: FLUXNET archives (pipeline/fluxnet), ERA5-Land tables (step 1.3), and monthly emissivity from config/emissivity_monthly.csv, from rasters, or from the option --emissivity.
+Outputs: <scratch_root>/prepared/fluxnet/<site>_tower_daily.csv and <scratch_root>/prepared/fluxnet/emissivity_<site>.csv
+Usage: python pipeline/global/step2.3_prepare_tower_data.py [--site-id US-Mo3] [--emissivity 0.97]
+Dependencies: numpy, pyyaml, rasterio
 """
 
 from __future__ import annotations
@@ -25,16 +25,22 @@ import zipfile
 import numpy as np
 import rasterio
 
-from global_common import (
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from global_common import (  # noqa: E402
+    Site,
     atomic_write_csv,
     load_config,
-    load_sites,
     local_solar_target_utc,
+    select_sites,
+    step_path,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
+EMISSIVITY_TABLE = ROOT / "config" / "emissivity_monthly.csv"
+EMISSIVITY_COLUMNS = ["site_id", "month", "emissivity", "n_years"]
 STEFAN_BOLTZMANN = 5.670374e-8
 MISSING_VALUE = -9999.0
 OUTPUT_COLUMNS = [
@@ -174,71 +180,98 @@ def solar_time_difference_minutes(
     return abs((observed - target).total_seconds()) / 60.0
 
 
-def extract_emissivity(
-    config: dict,
-    output_path: Path,
-) -> list[dict]:
-    """Calculate site-month emissivity medians over 2003-2016."""
-    sites = load_sites(Path(config["paths"]["source_site_csv"]))
-    emissivity_root = Path(config["paths"]["emissivity_root"])
+def extract_emissivity(emissivity_root: Path, site: Site) -> list[dict]:
+    """Calculate the median emissivity of one site for each month over 2003-2016."""
     rows = []
-    for site in sites:
-        for month in range(1, 13):
-            values = []
-            pattern = f"global_emis_broadband_*{month:02d}01.tif"
-            for path in sorted(emissivity_root.glob(pattern)):
-                match = re.search(r"_(\d{4})(\d{2})01\.tif$", path.name)
-                if match is None or not 2003 <= int(match.group(1)) <= 2016:
-                    continue
-                with rasterio.open(path) as source:
-                    value = float(
-                        next(source.sample([(site.lon, site.lat)]))[0]
-                    )
-                if math.isfinite(value) and 0.8 <= value <= 1.0:
-                    values.append(value)
-            if len(values) < 10:
-                raise ValueError(
-                    f"{site.site_id} month {month} has only "
-                    f"{len(values)} emissivity years."
+    for month in range(1, 13):
+        values = []
+        pattern = f"global_emis_broadband_*{month:02d}01.tif"
+        for path in sorted(emissivity_root.glob(pattern)):
+            match = re.search(r"_(\d{4})(\d{2})01\.tif$", path.name)
+            if match is None or not 2003 <= int(match.group(1)) <= 2016:
+                continue
+            with rasterio.open(path) as source:
+                value = float(
+                    next(source.sample([(site.lon, site.lat)]))[0]
                 )
-            rows.append(
-                {
-                    "site_id": site.site_id,
-                    "month": month,
-                    "emissivity": float(np.median(values)),
-                    "n_years": len(values),
-                }
+            if math.isfinite(value) and 0.8 <= value <= 1.0:
+                values.append(value)
+        if len(values) < 10:
+            raise ValueError(
+                f"{site.site_id} month {month} has only "
+                f"{len(values)} emissivity years."
             )
-    atomic_write_csv(
-        rows,
-        output_path,
-        ["site_id", "month", "emissivity", "n_years"],
-    )
+        rows.append(
+            {
+                "site_id": site.site_id,
+                "month": month,
+                "emissivity": float(np.median(values)),
+                "n_years": len(values),
+            }
+        )
     return rows
 
 
+def site_emissivity(
+    config: dict,
+    site: Site,
+    table: list[dict],
+    constant: float | None,
+) -> list[dict]:
+    """Take twelve monthly values from the option, the table, or the rasters, in this order."""
+    if constant is not None:
+        if not 0.8 <= constant <= 1.0:
+            raise ValueError("--emissivity must lie between 0.8 and 1.")
+        return [
+            {
+                "site_id": site.site_id,
+                "month": month,
+                "emissivity": constant,
+                "n_years": "",
+            }
+            for month in range(1, 13)
+        ]
+    rows = [row for row in table if row["site_id"] == site.site_id]
+    if rows:
+        if {int(row["month"]) for row in rows} != set(range(1, 13)):
+            raise ValueError(
+                f"{site.site_id} needs twelve monthly rows in {EMISSIVITY_TABLE}."
+            )
+        return rows
+    try:
+        emissivity_root = step_path(config, "emissivity_root")
+    except ValueError as error:
+        raise ValueError(
+            f"No emissivity for {site.site_id}. Add twelve rows to {EMISSIVITY_TABLE}, "
+            "enter paths.emissivity_root in the paths file, or give one value with "
+            "--emissivity, for example 0.97."
+        ) from error
+    return extract_emissivity(emissivity_root, site)
+
+
 def find_fluxnet_archive(raw_root: Path, site_id: str) -> Path:
-    """Find the one validated archive for a site."""
+    """Find the one archive of a site below the folder of the FLUXNET archives."""
     matches = list(raw_root.rglob(f"*_{site_id}_FLUXNET_*.zip"))
     if len(matches) != 1:
         raise FileNotFoundError(
-            f"Expected one FLUXNET archive for {site_id}; "
-            f"found {len(matches)}."
+            f"Expected one FLUXNET archive for {site_id} below {raw_root}; "
+            f"found {len(matches)}. pipeline/fluxnet/step1.1_download_fluxnet.py "
+            "downloads it."
         )
     return matches[0]
 
 
-def half_hourly_member(archive: Path) -> str:
-    """Return the archive member containing half-hourly FLUXMET data."""
+def sub_daily_member(archive: Path) -> str:
+    """Return the archive member with the half-hourly (HH) or hourly (HR) FLUXMET data."""
     with zipfile.ZipFile(archive) as bundle:
         matches = [
             name
             for name in bundle.namelist()
-            if "FLUXMET_HH_" in Path(name).name and name.endswith(".csv")
+            if re.search(r"FLUXMET_H[HR]_", Path(name).name) and name.endswith(".csv")
         ]
     if len(matches) != 1:
         raise ValueError(
-            f"Expected one FLUXMET_HH member in {archive}; "
+            f"Expected one FLUXMET_HH or FLUXMET_HR member in {archive}; "
             f"found {len(matches)}."
         )
     return matches[0]
@@ -333,7 +366,7 @@ def read_daily_records(
     emissivity_by_month: dict[tuple[str, int], float],
 ) -> list[dict]:
     """Stream half-hourly records and retain nearest local-solar observations."""
-    member = half_hourly_member(archive)
+    member = sub_daily_member(archive)
     best: dict[str, tuple[float, dict, datetime, datetime]] = {}
     with zipfile.ZipFile(archive) as bundle:
         with bundle.open(member) as raw:
@@ -405,80 +438,56 @@ def read_daily_records(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--emissivity-only", action="store_true")
-    parser.add_argument("--site-id")
+    parser.add_argument("--site-id", help="one site; without it all sites of the table")
+    parser.add_argument(
+        "--emissivity",
+        type=float,
+        help="one broadband emissivity for all months, instead of monthly values",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
     config = load_config(CONFIG_PATH)
-    emissivity_path = ROOT / "config" / "emissivity_monthly.csv"
-    if emissivity_path.exists():
-        with emissivity_path.open(
-            newline="",
-            encoding="utf-8-sig",
-        ) as handle:
-            emissivity_rows = list(csv.DictReader(handle))
-    else:
-        emissivity_rows = extract_emissivity(config, emissivity_path)
-    print(f"Monthly emissivity: {emissivity_path}")
-    if args.emissivity_only:
-        return 0
-
-    sites = load_sites(Path(config["paths"]["source_site_csv"]))
-    if args.site_id:
-        sites = [site for site in sites if site.site_id == args.site_id]
-        if not sites:
-            raise ValueError(f"Unknown site ID: {args.site_id}")
-    raw_root = (
-        Path(config["paths"]["scratch_root"])
-        / "raw"
-        / "fluxnet"
-        / "downloads"
-    )
-    era5_root = (
-        Path(config["paths"]["scratch_root"])
-        / "raw"
-        / "gee"
-        / "era5_netrad"
-    )
-    output_root = (
-        Path(config["paths"]["scratch_root"])
-        / "prepared"
-        / "fluxnet"
-    )
-    offsets = config["fluxnet"]["standard_utc_offset_hours"]
-    lookup = emissivity_lookup(emissivity_rows)
+    sites = select_sites(config, args.site_id, needs="utc_offset_hours")
+    without_offset = [site.site_id for site in sites if site.utc_offset_hours is None]
+    if without_offset:
+        raise ValueError(
+            f"{', '.join(without_offset)}: enter utc_offset_hours in the site table, the "
+            "standard time of the tower minus UTC. FLUXNET time stamps are in standard time."
+        )
+    with EMISSIVITY_TABLE.open(newline="", encoding="utf-8-sig") as handle:
+        emissivity_table = list(csv.DictReader(handle))
+    scratch_root = Path(config["paths"]["scratch_root"])
+    output_root = scratch_root / "prepared" / "fluxnet"
     combined = []
     for site in sites:
-        archive = find_fluxnet_archive(raw_root, site.site_id)
+        archive = find_fluxnet_archive(Path(config["paths"]["fluxnet_root"]), site.site_id)
+        emissivity_rows = site_emissivity(config, site, emissivity_table, args.emissivity)
+        atomic_write_csv(
+            emissivity_rows,
+            output_root / f"emissivity_{site.site_id}.csv",
+            EMISSIVITY_COLUMNS,
+        )
         records = read_daily_records(
             archive,
             site.site_id,
             site.lon,
-            float(offsets[site.site_id]),
-            float(
-                config["fluxnet"][
-                    "max_tower_time_difference_minutes"
-                ]
-            ),
-            lookup,
+            site.utc_offset_hours,
+            float(config["fluxnet"]["max_tower_time_difference_minutes"]),
+            emissivity_lookup(emissivity_rows),
         )
         records = attach_era5_netrad(
             records,
-            load_era5_netrad(era5_root, site.site_id),
-            required_start=date.fromisoformat(
-                str(config["dates"]["download_start"])
-            ),
-            required_end=date.fromisoformat(
-                str(config["dates"]["download_end"])
-            ),
+            load_era5_netrad(scratch_root / "raw" / "gee" / "era5_netrad", site.site_id),
+            required_start=date.fromisoformat(str(config["dates"]["download_start"])),
+            required_end=date.fromisoformat(str(config["dates"]["download_end"])),
         )
         site_path = output_root / f"{site.site_id}_tower_daily.csv"
         atomic_write_csv(records, site_path, OUTPUT_COLUMNS)
         combined.extend(records)
-        print(f"{site.site_id}: {len(records)} daily tower records")
+        print(f"{site.site_id}: {len(records)} daily tower records in {site_path}")
     if args.site_id is None:
         combined_path = output_root / "tower_daily_all_sites.csv"
         atomic_write_csv(combined, combined_path, OUTPUT_COLUMNS)

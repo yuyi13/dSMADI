@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 06_gapfill_fusion_inputs.py
-Objective: Create raw masks and blockwise SG gap-filled rasters for fusion support and native 5 km SMADI inputs.
-Author: Yi Yu, OpenAI Codex
+Script: step3.1_fill_temporal_gaps.py
+Objective: Fill the temporal gaps of one LST or NDVI series with a quadratic filter and record which pixels were observed.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-22
-Last updated: 2026-08-25
-Inputs: Workflow configuration, site ID, series, date interval, target resolution, and raw or prepared rasters.
-Outputs: SG-supported GeoTIFFs, raw-observation masks, and resolution-specific inventory CSV files.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/06_gapfill_fusion_inputs.py --site-id US-Mo3 --series modis_ndvi --start-date 2015-08-01 --end-date 2024-03-31 --target-resolution 0.05
-Dependencies: numpy, numba, rasterio, pyyaml
+Last updated: 2026-12-25
+Inputs: workflow_config.yaml, the paths file, raw daily rasters (step 1.2), or aligned Landsat rasters (step 2.4).
+Outputs: <scratch_root>/prepared/fusion_inputs/ (0.001 degrees) or prepared/smadi_inputs/ (0.05 degrees), with inventories in inventory/gapfill/ or inventory/smadi_inputs/.
+Usage: python pipeline/global/step3.1_fill_temporal_gaps.py --site-id US-Mo3 --series modis_ndvi [--target-resolution 0.05] [--overwrite]
+Dependencies: numba, numpy, pyyaml, rasterio
 """
 
 from __future__ import annotations
@@ -23,7 +23,10 @@ from typing import NamedTuple
 import numpy as np
 import rasterio
 
-from fusion_common import (
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from fusion_common import (  # noqa: E402
     CenterWindow,
     GapFillResult,
     SeriesRecord,
@@ -35,16 +38,18 @@ from fusion_common import (
     landsat_center_windows,
     load_fusion_config,
 )
-from global_common import (
+from global_common import (  # noqa: E402
+    DOWNLOAD_END,
+    DOWNLOAD_START,
     GridSpec,
     atomic_write_csv,
     get_site,
     landsat_wrs_from_scene_id,
+    load_config,
     target_landsat_wrs,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 FUSION_MODERATE_PROCESSING_VERSION = "sg_gapfill_v1"
 SMADI_MODERATE_PROCESSING_VERSION = "sg_gapfill_smadi_0p05_v1"
@@ -497,8 +502,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site-id", required=True)
     parser.add_argument("--series", choices=sorted(SERIES), required=True)
-    parser.add_argument("--start-date", type=date.fromisoformat, required=True)
-    parser.add_argument("--end-date", type=date.fromisoformat, required=True)
+    parser.add_argument("--start-date", type=date.fromisoformat, default=DOWNLOAD_START)
+    parser.add_argument("--end-date", type=date.fromisoformat, default=DOWNLOAD_END)
     parser.add_argument("--block-size", type=int)
     parser.add_argument(
         "--target-resolution",
@@ -522,15 +527,8 @@ def main() -> int:
             "--target-resolution 0.05 is only available for daily series."
         )
     config = load_fusion_config(CONFIG_PATH)
-    full_config_path = CONFIG_PATH
-    import yaml
-
-    with full_config_path.open(encoding="utf-8") as handle:
-        full_config = yaml.safe_load(handle)
-    site = get_site(
-        Path(full_config["paths"]["source_site_csv"]),
-        args.site_id,
-    )
+    full_config = load_config(CONFIG_PATH)
+    site = get_site(Path(full_config["paths"]["site_table"]), args.site_id)
     scratch_root = Path(full_config["paths"]["scratch_root"])
     settings = dict(SERIES[args.series])
     sg_config = config["sg"]
@@ -604,10 +602,7 @@ def main() -> int:
     if block_size < 1:
         raise ValueError("--block-size must be positive.")
     if settings["kind"] == "landsat":
-        wrs_path, wrs_row = target_landsat_wrs(
-            full_config,
-            args.site_id,
-        )
+        wrs_path, wrs_row = target_landsat_wrs(site)
     else:
         wrs_path, wrs_row = None, None
     processing_version = processing_version_for_series(

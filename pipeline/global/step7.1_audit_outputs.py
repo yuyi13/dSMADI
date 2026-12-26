@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 11_audit_outputs.py
-Objective: Audit exact stage coverage, raster products, SMADI correlations, figures, and provenance by workflow level.
-Author: Yi Yu, OpenAI Codex
+Script: step7.1_audit_outputs.py
+Objective: Check coverage, grids, and versions of the products of one workflow level and write a provenance record.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Workflow configuration, output inventories, GeoTIFFs, CSV tables, and PNG figures.
-Outputs: Final audit CSV and provenance text file.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/11_audit_outputs.py --level evaluation --ndvi-source modis
-Dependencies: rasterio, pyyaml, Python standard library
+Last updated: 2026-12-25
+Inputs: workflow_config.yaml, the paths file, and the inventories, rasters, tables, and figures of the audited level.
+Outputs: <result_root>/audit_<level>_<source>.csv and provenance_<level>_<source>.txt, with the site ID at the end for one site; exit status 1 when a check fails.
+Usage: python pipeline/global/step7.1_audit_outputs.py --level moderate|gapfill|fusion|highres|evaluation [--ndvi-source modis|viirs] [--site-id US-Mo3]
+Dependencies: numba, numpy, pyyaml, rasterio; ubestarfm and git for the levels fusion, highres, and evaluation
 """
 
 from __future__ import annotations
@@ -26,19 +26,22 @@ import sys
 import numpy as np
 import rasterio
 
-from fusion_common import load_fusion_config, ubestarfm_identity
-from global_common import (
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from fusion_common import load_fusion_config, ubestarfm_identity  # noqa: E402
+from global_common import (  # noqa: E402
     GridSpec,
     Site,
     atomic_write_csv,
     landsat_wrs_from_scene_id,
     load_config,
-    load_sites,
+    recorded_landsat_scenes,
+    select_sites,
     target_landsat_wrs,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 LANDSAT_PREPARED_VERSION = "landsat_c2_l2_target_wrs_0p001_v2"
 LANDSAT_GAPFILL_VERSION = "sg_gapfill_target_wrs_v2"
@@ -752,7 +755,7 @@ def audit_gapfill_level(
     )
     site_by_id = {site.site_id: site for site in sites}
     target_wrs_by_site = {
-        site.site_id: target_landsat_wrs(config, site.site_id)
+        site.site_id: target_landsat_wrs(site)
         for site in sites
     }
     start_token = str(config["dates"]["download_start"]).replace("-", "")
@@ -799,12 +802,8 @@ def audit_gapfill_level(
                 )
                 continue
             if series.startswith("landsat_"):
-                expected_count = int(
-                    config["landsat"]["archive_selection_expectations"][
-                        site.site_id
-                    ]["selected"]
-                )
-                if len(expected) != expected_count:
+                record = recorded_landsat_scenes(config, site.site_id)
+                if record is not None and len(expected) != record:
                     errors.append(
                         f"invalid_landsat_source_count:{series}/"
                         f"{site.site_id}:{len(expected)}"
@@ -913,7 +912,7 @@ def audit_fusion_level(
     inventory_root = scratch_root / "inventory" / "fusion"
     site_by_id = {site.site_id: site for site in sites}
     target_wrs_by_site = {
-        site.site_id: target_landsat_wrs(config, site.site_id)
+        site.site_id: target_landsat_wrs(site)
         for site in sites
     }
     paths = sorted(
@@ -922,10 +921,12 @@ def audit_fusion_level(
     )
     if not paths:
         return [*errors, "missing_fusion_inventories"]
+    # The folder can hold inventories of sites that are not audited here.
     rows = [
         row
         for row in read_csv_rows(paths)
         if row.get("ndvi_source") in {"", ndvi_source}
+        and row.get("site_id") in site_by_id
     ]
     rows = deduplicate_by_key(rows, fusion_key)
     for site in sites:
@@ -943,7 +944,7 @@ def audit_fusion_level(
                 series,
                 site.site_id,
                 *(
-                    target_landsat_wrs(config, site.site_id)
+                    target_wrs_by_site[site.site_id]
                     if series.startswith("landsat_")
                     else (None, None)
                 ),
@@ -1079,28 +1080,31 @@ def audit_fusion_level(
     return errors
 
 
-def audit_static_setup(config: dict) -> list[str]:
-    """Audit normalized sites and the 12-month emissivity table."""
-    errors = audit_nonempty_files(
-        [
-            Path(config["paths"]["normalized_site_csv"]),
-            ROOT / "config" / "emissivity_monthly.csv",
-        ]
+def emissivity_path(config: dict, site: Site) -> Path:
+    """Return the twelve monthly emissivity values that step 2.3 used for a site."""
+    return (
+        Path(config["paths"]["scratch_root"])
+        / "prepared"
+        / "fluxnet"
+        / f"emissivity_{site.site_id}.csv"
     )
-    emissivity_path = ROOT / "config" / "emissivity_monthly.csv"
-    if emissivity_path.exists():
-        rows = read_csv_rows([emissivity_path])
-        combinations = {
-            (row["site_id"], int(row["month"]))
-            for row in rows
-        }
-        expected = {
-            (site_id, month)
-            for site_id in config["fluxnet"]["site_ids"]
-            for month in range(1, 13)
-        }
-        if combinations != expected:
-            errors.append("invalid_emissivity_site_month_coverage")
+
+
+def audit_emissivity(config: dict, sites: list[Site]) -> list[str]:
+    """Require the emissivity of all twelve months for each tower."""
+    errors = []
+    for site in sites:
+        path = emissivity_path(config, site)
+        missing = audit_nonempty_files([path])
+        errors.extend(missing)
+        if missing:
+            continue
+        rows = read_csv_rows([path])
+        months = sorted(int(row["month"]) for row in rows)
+        if months != list(range(1, 13)) or {row["site_id"] for row in rows} != {
+            site.site_id
+        }:
+            errors.append(f"invalid_emissivity_months:{site.site_id}")
     return errors
 
 
@@ -1188,10 +1192,15 @@ def audit_evaluation(
     config: dict,
     sites: list[Site],
     ndvi_source: str,
+    site_id: str | None = None,
 ) -> list[str]:
-    """Audit tower tables, evaluation products, and reviewer figures."""
+    """Audit tower tables, evaluation products and figures of one site or of all sites."""
     result_root = Path(config["paths"]["result_root"])
     evaluation_root = result_root / "evaluation" / ndvi_source
+    figure_label = ndvi_source
+    if site_id is not None:
+        evaluation_root = evaluation_root / site_id
+        figure_label = f"{ndvi_source}_{site_id}"
     required = [
         result_root
         / "tower"
@@ -1210,8 +1219,8 @@ def audit_evaluation(
     figure_root = Path(config["paths"]["figure_root"])
     required.extend(
         [
-            figure_root / f"smadi_transferability_{ndvi_source}.png",
-            figure_root / f"smadi_spatial_events_{ndvi_source}.png",
+            figure_root / f"smadi_time_series_{figure_label}.png",
+            figure_root / f"smadi_spatial_events_{figure_label}.png",
         ]
     )
     errors = audit_nonempty_files(required)
@@ -1313,8 +1322,14 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_provenance(config: dict, ndvi_source: str, path: Path) -> None:
-    """Write source collections, date ranges, and key file hashes."""
+def write_provenance(
+    config: dict,
+    sites: list[Site],
+    level: str,
+    ndvi_source: str,
+    path: Path,
+) -> None:
+    """Write source collections, date ranges, and key file hashes of the audited level."""
     lines = [
         f"generated_utc={datetime.now(timezone.utc).isoformat()}",
         f"ndvi_source={ndvi_source}",
@@ -1332,23 +1347,14 @@ def write_provenance(config: dict, ndvi_source: str, path: Path) -> None:
         f"quality_policy_{key}={value}"
         for key, value in config.get("quality_policies", {}).items()
     )
-    for site_id in config["fluxnet"]["site_ids"]:
-        wrs_path, wrs_row = target_landsat_wrs(config, site_id)
-        lines.append(
-            f"landsat_target_wrs_{site_id}="
-            f"{wrs_path:03d}/{wrs_row:03d}"
-        )
+    lines.append(f"sites={','.join(site.site_id for site in sites)}")
+    if level != "moderate":
+        for site in sites:
+            wrs_path, wrs_row = target_landsat_wrs(site)
+            lines.append(f"landsat_target_wrs_{site.site_id}={wrs_path:03d}/{wrs_row:03d}")
     fusion = load_fusion_config(CONFIG_PATH)
-    identity = ubestarfm_identity(fusion)
     lines.extend(
         [
-            "fusion_engine=python",
-            f"fusion_clear_fraction_min={fusion['clear_fraction_min']}",
-            "fusion_output_variants=gapfilled,masked",
-            (
-                "highres_smadi_fusion_variant="
-                f"{config['indices']['highres_fusion_variant']}"
-            ),
             f"sg_polynomial_order={fusion['sg']['polynomial_order']}",
             f"sg_daily_window_days={fusion['sg']['daily_window_days']}",
             f"sg_daily_min_valid={fusion['sg']['daily_min_valid']}",
@@ -1396,16 +1402,29 @@ def write_provenance(config: dict, ndvi_source: str, path: Path) -> None:
                 "sg_require_both_sides="
                 f"{str(fusion['sg']['require_both_sides']).lower()}"
             ),
-            f"ubestarfm_version={identity['version']}",
-            f"ubestarfm_commit={identity['commit']}",
-            f"ubestarfm_repo={identity['repo']}",
         ]
     )
-    for source in (
-        CONFIG_PATH,
-        Path(config["paths"]["source_site_csv"]),
-        ROOT / "config" / "emissivity_monthly.csv",
-    ):
+    # The levels before the fusion need no ubESTARFM.
+    if level in {"fusion", "highres", "evaluation"}:
+        identity = ubestarfm_identity(fusion)
+        lines.extend(
+            [
+                "fusion_engine=python",
+                f"fusion_clear_fraction_min={fusion['clear_fraction_min']}",
+                "fusion_output_variants=gapfilled,masked",
+                (
+                    "highres_smadi_fusion_variant="
+                    f"{config['indices']['highres_fusion_variant']}"
+                ),
+                f"ubestarfm_version={identity['version']}",
+                f"ubestarfm_commit={identity['commit']}",
+                f"ubestarfm_repo={identity['repo']}",
+            ]
+        )
+    sources = [CONFIG_PATH, Path(config["paths"]["site_table"])]
+    if level == "evaluation":
+        sources.extend(emissivity_path(config, site) for site in sites)
+    for source in sources:
         if source.exists():
             lines.append(f"sha256_{source.name}={file_sha256(source)}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1416,75 +1435,69 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--level",
-        choices=("pilot", "gapfill", "moderate", "fusion", "evaluation"),
+        choices=("moderate", "gapfill", "fusion", "highres", "evaluation"),
         required=True,
+        help="moderate: 5 km index; gapfill and fusion: inputs of the 100 m index; "
+        "highres: 5 km and 100 m index; evaluation: indices, tower tables, and figures",
     )
-    parser.add_argument(
-        "--ndvi-source",
-        choices=("modis", "viirs"),
-        required=True,
-    )
+    parser.add_argument("--ndvi-source", choices=("modis", "viirs"), default="modis")
+    parser.add_argument("--site-id", help="one site; without it all sites that the level applies to")
     return parser.parse_args()
+
+
+def audit_level(
+    config: dict,
+    sites: list[Site],
+    level: str,
+    ndvi_source: str,
+    site_id: str | None,
+) -> list[str]:
+    """Run the checks of one level."""
+    if level == "gapfill":
+        return audit_gapfill_level(config, sites, ndvi_source)
+    if level == "fusion":
+        return audit_fusion_level(config, sites, ndvi_source)
+    if level == "moderate":
+        return audit_index_level(config, sites, ndvi_source, ["moderate"])
+    if level == "highres":
+        return audit_index_level(config, sites, ndvi_source, ["moderate", "highres"])
+    return [
+        *audit_emissivity(config, sites),
+        *audit_index_level(config, sites, ndvi_source, ["moderate", "highres"]),
+        *audit_evaluation(config, sites, ndvi_source, site_id),
+    ]
 
 
 def main() -> int:
     args = parse_args()
     config = load_config(CONFIG_PATH)
-    sites = load_sites(Path(config["paths"]["source_site_csv"]))
-    errors = audit_static_setup(config)
-    if args.level == "gapfill":
-        errors.extend(
-            audit_gapfill_level(config, sites, args.ndvi_source)
-        )
-    if args.level == "fusion":
-        errors.extend(
-            audit_fusion_level(config, sites, args.ndvi_source)
-        )
-    if args.level in {"moderate", "evaluation"}:
-        scales = ["moderate"]
-        if args.level == "evaluation":
-            scales.append("highres")
-        errors.extend(
-            audit_index_level(
-                config,
-                sites,
-                args.ndvi_source,
-                scales,
-            )
-        )
-    if args.level == "evaluation":
-        errors.extend(
-            audit_evaluation(config, sites, args.ndvi_source)
-        )
+    needs = {"moderate": None, "evaluation": "utc_offset_hours"}.get(args.level, "landsat_path")
+    sites = select_sites(config, args.site_id, needs)
+    errors = audit_level(config, sites, args.level, args.ndvi_source, args.site_id)
     result_root = Path(config["paths"]["result_root"])
-    audit_path = result_root / f"final_audit_{args.ndvi_source}.csv"
+    label = "_".join(filter(None, (args.level, args.ndvi_source, args.site_id)))
+    audit_path = result_root / f"audit_{label}.csv"
     rows = [
         {
             "level": args.level,
             "ndvi_source": args.ndvi_source,
-            "status": "failed",
-            "message": error,
+            "status": "failed" if errors else "passed",
+            "message": message,
         }
-        for error in errors
+        for message in errors or ["ok"]
     ]
-    if not rows:
-        rows = [
-            {
-                "level": args.level,
-                "ndvi_source": args.ndvi_source,
-                "status": "passed",
-                "message": "ok",
-            }
-        ]
     atomic_write_csv(
         rows,
         audit_path,
         ["level", "ndvi_source", "status", "message"],
     )
-    provenance_path = (
-        result_root / f"provenance_{args.ndvi_source}.txt"
+    write_provenance(
+        config,
+        sites,
+        args.level,
+        args.ndvi_source,
+        result_root / f"provenance_{label}.txt",
     )
-    write_provenance(config, args.ndvi_source, provenance_path)
     for error in errors:
         print(error, file=sys.stderr)
     print(
@@ -1495,4 +1508,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(2)

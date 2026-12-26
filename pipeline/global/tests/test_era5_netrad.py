@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Script: test_era5_netrad.py
-Objective: Verify ERA5-Land interval alignment, unit conversion, and daily table validation.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the ERA5-Land time interval, the unit conversion, and the validation of the daily table.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-26
-Last updated: 2026-08-25
-Inputs: Synthetic UTC timestamps and ERA5-Land radiation values.
-Outputs: Pytest assertions.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_era5_netrad.py
-Dependencies: pytest, earthengine-api
+Last updated: 2026-12-25
+Inputs: Synthetic time stamps and radiation values.
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/global/tests/test_era5_netrad.py
+Dependencies: pytest and the packages of step 1.4
 """
 
 from datetime import date, datetime, timezone
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def load_module():
     spec = importlib.util.spec_from_file_location(
         "download_era5_netrad",
-        ROOT / "02_download_era5_netrad.py",
+        ROOT / "step1.3_download_era5_net_radiation.py",
     )
     module = importlib.util.module_from_spec(spec)
     sys.modules["download_era5_netrad"] = module

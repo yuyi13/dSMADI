@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Script: test_gapfill_fusion.py
-Objective: Verify SG center filling, temporal windows, raster discovery, blockwise outputs, and gap-fill inventories.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the quadratic gap filling, its time windows, the raster discovery, and the inventories.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-22
-Last updated: 2026-08-25
-Inputs: Synthetic temporal arrays and raster series.
-Outputs: Pytest assertions.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_gapfill_fusion.py
-Dependencies: pytest, numpy, rasterio
+Last updated: 2026-12-25
+Inputs: Synthetic series of arrays and rasters.
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/global/tests/test_gapfill_fusion.py
+Dependencies: pytest and the packages of step 3.1
 """
 
 from datetime import date, timedelta
@@ -21,7 +21,6 @@ import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
-import yaml
 
 from fusion_common import (
     SeriesRecord,
@@ -42,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def load_gapfill_module():
     spec = importlib.util.spec_from_file_location(
         "gapfill_fusion_inputs",
-        ROOT / "06_gapfill_fusion_inputs.py",
+        ROOT / "step3.1_fill_temporal_gaps.py",
     )
     module = importlib.util.module_from_spec(spec)
     sys.modules["gapfill_fusion_inputs"] = module
@@ -518,7 +517,11 @@ def test_daily_edges_are_copied_without_fill():
     assert rows[-1].status == "edge_copied"
 
 
-def test_gapfill_cli_runs_complete_daily_fixture(tmp_path, monkeypatch):
+def test_gapfill_cli_runs_complete_daily_fixture(
+    tmp_path,
+    monkeypatch,
+    name_paths_file,
+):
     module = load_gapfill_module()
     site = Site(
         site_id="US-Mo3",
@@ -561,22 +564,17 @@ def test_gapfill_cli_runs_complete_daily_fixture(tmp_path, monkeypatch):
         with rasterio.open(path, "w", **profile) as output:
             output.write(values, 1)
             output.set_band_description(1, "MODIS_NDVI_NBAR")
-    config = yaml.safe_load(
-        (ROOT / "workflow_config.yaml").read_text(encoding="utf-8")
+    name_paths_file(
+        scratch_root=str(tmp_path),
+        result_root=str(tmp_path / "results"),
+        figure_root=str(tmp_path / "figures"),
     )
-    config["paths"]["scratch_root"] = str(tmp_path)
-    config_path = tmp_path / "workflow_config.yaml"
-    config_path.write_text(
-        yaml.safe_dump(config, sort_keys=False),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(module, "CONFIG_PATH", config_path)
     monkeypatch.setattr(module, "get_site", lambda path, site_id: site)
     monkeypatch.setattr(
         sys,
         "argv",
         [
-            "06_gapfill_fusion_inputs.py",
+            "step3.1_fill_temporal_gaps.py",
             "--site-id",
             site.site_id,
             "--series",

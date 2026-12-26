@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
 """
-Script: 01_download_gee.py
-Objective: Download and validate global dSMADI Earth Engine inputs with mandatory two-step reprojection and tiled Landsat requests.
-Author: Yi Yu, OpenAI Codex
+Script: step1.2_download_satellite_inputs.py
+Objective: Download the Earth Engine rasters of one product and site, reproject the daily products in two steps, and validate every file.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Workflow YAML, site ID, product, year or date range, Earth Engine credentials.
-Outputs: Intermediate, 0.05-degree, 0.001-degree, or native Landsat GeoTIFFs and inventory CSV files.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/01_download_gee.py --product modis_ndvi --site-id US-Mo3 --year 2023
-Dependencies: earthengine-api, numpy, pyproj, rasterio, requests, pyyaml
+Last updated: 2026-12-25
+Inputs: workflow_config.yaml, the paths file, the site table, and an Earth Engine login.
+Outputs: <scratch_root>/raw/gee/<product>/<site>/ and <scratch_root>/inventory/raw/.
+Usage: python pipeline/global/step1.2_download_satellite_inputs.py --product modis_ndvi --site-id US-Mo3 [--year 2023]
+Dependencies: earthengine-api, numpy, pyproj, pyyaml, rasterio, requests
 """
 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import date, datetime, timedelta, timezone
 import math
 import os
 from pathlib import Path
 import shutil
+import sys
 from typing import NamedTuple
 
 import numpy as np
@@ -29,27 +31,31 @@ from rasterio.merge import merge as merge_rasters
 from rasterio.transform import Affine
 from rasterio.warp import Resampling, reproject, transform_bounds
 
-from gee_products import (
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from gee_products import (  # noqa: E402
     build_daily_image,
     build_landsat_collection,
     intermediate_parameters,
     product_spec,
     select_smap_image,
 )
-from global_common import (
+from global_common import (  # noqa: E402
     GridSpec,
     Site,
     atomic_write_csv,
-    dates_for_year,
+    block_label,
+    earth_engine_project,
     get_site,
     load_config,
+    requested_blocks,
     stream_download,
     target_landsat_wrs,
     validate_raster,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 INVENTORY_FIELDS = [
     "site_id",
@@ -74,7 +80,7 @@ INVENTORY_FIELDS = [
 class ModerateOutputPaths(NamedTuple):
     intermediate: Path
     moderate: Path
-    fusion: Path
+    fusion: Path | None
 
 
 class ProjectedGrid(NamedTuple):
@@ -226,7 +232,7 @@ def resample_intermediate(
     processing_version: str,
     metadata: dict[str, object],
 ) -> None:
-    """Resample an EPSG:4326 intermediate onto one approved target grid."""
+    """Resample an EPSG:4326 intermediate onto one target grid."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(source_path) as source:
         if source.count != len(band_names):
@@ -357,6 +363,19 @@ def _moderate_processing_version(product: str, target: str) -> str:
     return f"{product_spec(product).processing_version}_to_{target}_v1"
 
 
+def _reusable_intermediate(path: Path, grid: GridSpec, product: str) -> bool:
+    """Check whether a stored intermediate can serve a target grid without a new download."""
+    spec = product_spec(product)
+    return validate_raster(
+        path,
+        grid,
+        list(spec.output_bands),
+        "float32",
+        spec.processing_version,
+        spec.value_range,
+    )[0]
+
+
 def download_moderate_day(
     product: str,
     site: Site,
@@ -364,35 +383,40 @@ def download_moderate_day(
     output_root: Path,
     retries: int,
     overwrite: bool,
+    with_fusion_grid: bool = True,
 ) -> dict[str, object]:
-    """Download one moderate product date and produce both target grids."""
+    """Download one moderate product date and produce its target grids.
+
+    The 5 km index reads the 0.05 degree grid only. The 0.001 degree grid serves the fusion
+    and the 100 m index; a later run builds it from the stored intermediate.
+    """
     spec = product_spec(product)
     paths = moderate_output_paths(output_root, product, site, day)
     intermediate_grid = GridSpec.for_site(
         site,
         spec.intermediate_resolution,
     )
-    moderate_grid = GridSpec.for_site(site, 0.05)
-    fusion_grid = GridSpec.for_site(site, 0.001)
-    moderate_version = _moderate_processing_version(product, "0p05")
-    fusion_version = _moderate_processing_version(product, "0p001")
-    moderate_valid = validate_raster(
-        paths.moderate,
-        moderate_grid,
-        list(spec.output_bands),
-        "float32",
-        moderate_version,
-        spec.value_range,
-    )[0]
-    fusion_valid = validate_raster(
-        paths.fusion,
-        fusion_grid,
-        list(spec.output_bands),
-        "float32",
-        fusion_version,
-        spec.value_range,
-    )[0]
-    if moderate_valid and fusion_valid and not overwrite:
+    targets = [("moderate", paths.moderate, 0.05, "0p05")]
+    if with_fusion_grid:
+        targets.append(("fusion", paths.fusion, 0.001, "0p001"))
+    else:
+        paths = paths._replace(fusion=None)
+    processing_version = _moderate_processing_version(product, targets[-1][3])
+
+    def target_state(path: Path, resolution: float, tag: str) -> tuple[bool, str]:
+        return validate_raster(
+            path,
+            GridSpec.for_site(site, resolution),
+            list(spec.output_bands),
+            "float32",
+            _moderate_processing_version(product, tag),
+            spec.value_range,
+        )
+
+    if not overwrite and all(
+        target_state(path, resolution, tag)[0]
+        for _, path, resolution, tag in targets
+    ):
         return _inventory_row(
             site,
             product,
@@ -401,113 +425,93 @@ def download_moderate_day(
             status="skipped_valid",
             message="ok",
             fraction=valid_fraction(paths.moderate),
-            processing_version=fusion_version,
-        )
-    if not _source_exists(product, day, site):
-        return _inventory_row(
-            site,
-            product,
-            day,
-            paths,
-            status="missing_source",
-            message="no Earth Engine image",
-            fraction=np.nan,
-            processing_version=fusion_version,
+            processing_version=processing_version,
         )
     paths.intermediate.parent.mkdir(parents=True, exist_ok=True)
     temporary_intermediate = paths.intermediate.with_suffix(".part.tif")
-    temporary_moderate = paths.moderate.with_suffix(".part.tif")
-    temporary_fusion = paths.fusion.with_suffix(".part.tif")
-    for path in (
-        temporary_intermediate,
-        temporary_moderate,
-        temporary_fusion,
-    ):
+    temporary_targets = [path.with_suffix(".part.tif") for _, path, _, _ in targets]
+    for path in (temporary_intermediate, *temporary_targets):
         path.unlink(missing_ok=True)
-    selected_time = ""
-    time_difference = ""
     try:
-        if product == "smap":
-            image, selected, difference = select_smap_image(day, site)
-            selected_time = selected.isoformat()
-            time_difference = difference
-        else:
-            image = build_daily_image(product, day, site)
-        url = image.getDownloadURL(
-            intermediate_parameters(product, site, day)
-        )
-        stream_download(url, temporary_intermediate, retries=retries)
-        intermediate_metadata = {
-            "processing_version": spec.processing_version,
-            "source_collection": spec.collection,
-            "source_date": day.isoformat(),
-            "intermediate_crs": intermediate_grid.crs,
-            "intermediate_resolution": spec.intermediate_resolution,
-            "selected_time_utc": selected_time,
-            "local_solar_time_difference_hours": time_difference,
-        }
-        _normalize_intermediate(
-            temporary_intermediate,
+        if overwrite or not _reusable_intermediate(
+            paths.intermediate,
             intermediate_grid,
-            list(spec.output_bands),
-            intermediate_metadata,
-        )
-        os.replace(temporary_intermediate, paths.intermediate)
-        common_metadata = {
-            "source_collection": spec.collection,
-            "source_date": day.isoformat(),
-            "intermediate_crs": intermediate_grid.crs,
-            "intermediate_resolution": spec.intermediate_resolution,
-            "target_crs": "EPSG:4326",
-            "selected_time_utc": selected_time,
-            "local_solar_time_difference_hours": time_difference,
-        }
-        resample_intermediate(
-            paths.intermediate,
-            temporary_moderate,
-            moderate_grid,
-            list(spec.output_bands),
-            {
-                band: spec.resampling_for("moderate", band)
-                for band in spec.output_bands
-            },
-            moderate_version,
-            {
-                **common_metadata,
-                "target_resolution": 0.05,
-            },
-        )
-        resample_intermediate(
-            paths.intermediate,
-            temporary_fusion,
-            fusion_grid,
-            list(spec.output_bands),
-            {
-                band: spec.resampling_for("fusion", band)
-                for band in spec.output_bands
-            },
-            fusion_version,
-            {
-                **common_metadata,
-                "target_resolution": 0.001,
-            },
-        )
-        for path, grid, version in (
-            (temporary_moderate, moderate_grid, moderate_version),
-            (temporary_fusion, fusion_grid, fusion_version),
+            product,
         ):
-            valid, reason = validate_raster(
-                path,
-                grid,
-                list(spec.output_bands),
-                "float32",
-                version,
-                spec.value_range,
+            if not _source_exists(product, day, site):
+                return _inventory_row(
+                    site,
+                    product,
+                    day,
+                    paths,
+                    status="missing_source",
+                    message="no Earth Engine image",
+                    fraction=np.nan,
+                    processing_version=processing_version,
+                )
+            selected_time = ""
+            time_difference = ""
+            if product == "smap":
+                image, selected, difference = select_smap_image(day, site)
+                selected_time = selected.isoformat()
+                time_difference = difference
+            else:
+                image = build_daily_image(product, day, site)
+            url = image.getDownloadURL(
+                intermediate_parameters(product, site, day)
             )
+            stream_download(url, temporary_intermediate, retries=retries)
+            _normalize_intermediate(
+                temporary_intermediate,
+                intermediate_grid,
+                list(spec.output_bands),
+                {
+                    "processing_version": spec.processing_version,
+                    "source_collection": spec.collection,
+                    "source_date": day.isoformat(),
+                    "intermediate_crs": intermediate_grid.crs,
+                    "intermediate_resolution": spec.intermediate_resolution,
+                    "selected_time_utc": selected_time,
+                    "local_solar_time_difference_hours": time_difference,
+                },
+            )
+            os.replace(temporary_intermediate, paths.intermediate)
+        with rasterio.open(paths.intermediate) as dataset:
+            source_tags = dataset.tags()
+        for (target, path, resolution, tag), temporary in zip(
+            targets,
+            temporary_targets,
+            strict=True,
+        ):
+            resample_intermediate(
+                paths.intermediate,
+                temporary,
+                GridSpec.for_site(site, resolution),
+                list(spec.output_bands),
+                {
+                    band: spec.resampling_for(target, band)
+                    for band in spec.output_bands
+                },
+                _moderate_processing_version(product, tag),
+                {
+                    "source_collection": spec.collection,
+                    "source_date": day.isoformat(),
+                    "intermediate_crs": intermediate_grid.crs,
+                    "intermediate_resolution": spec.intermediate_resolution,
+                    "target_crs": "EPSG:4326",
+                    "selected_time_utc": source_tags.get("selected_time_utc", ""),
+                    "local_solar_time_difference_hours": source_tags.get(
+                        "local_solar_time_difference_hours",
+                        "",
+                    ),
+                    "target_resolution": resolution,
+                },
+            )
+            valid, reason = target_state(temporary, resolution, tag)
             if not valid:
                 raise RuntimeError(reason)
-        os.replace(temporary_moderate, paths.moderate)
-        os.replace(temporary_fusion, paths.fusion)
+        for (_, path, _, _), temporary in zip(targets, temporary_targets, strict=True):
+            os.replace(temporary, path)
         return _inventory_row(
             site,
             product,
@@ -516,7 +520,7 @@ def download_moderate_day(
             status="downloaded",
             message="ok",
             fraction=valid_fraction(paths.moderate),
-            processing_version=fusion_version,
+            processing_version=processing_version,
         )
     except Exception as error:
         return _inventory_row(
@@ -527,14 +531,10 @@ def download_moderate_day(
             status="failed",
             message=str(error),
             fraction=np.nan,
-            processing_version=fusion_version,
+            processing_version=processing_version,
         )
     finally:
-        for path in (
-            temporary_intermediate,
-            temporary_moderate,
-            temporary_fusion,
-        ):
+        for path in (temporary_intermediate, *temporary_targets):
             path.unlink(missing_ok=True)
 
 
@@ -557,7 +557,7 @@ def _inventory_row(
         "spacecraft": "",
         "intermediate_path": str(paths.intermediate),
         "moderate_path": str(paths.moderate),
-        "fusion_path": str(paths.fusion),
+        "fusion_path": "" if paths.fusion is None else str(paths.fusion),
         "native_path": "",
         "status": status,
         "message": message,
@@ -724,6 +724,7 @@ def download_landsat_range(
             status = "failed"
             message = str(error)
             destination.with_suffix(".part.tif").unlink(missing_ok=True)
+        print(f"landsat {site.site_id} {scene_id}: {status} ({message})", flush=True)
         rows.append(
             {
                 "site_id": site.site_id,
@@ -755,120 +756,128 @@ def download_landsat_range(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download global dSMADI Earth Engine inputs."
+        description="Download one Earth Engine product for one site. Without --year or dates "
+        "the step covers the whole download period of workflow_config.yaml, year by year."
     )
     parser.add_argument(
         "--product",
         required=True,
-        choices=[
-            "modis_lst",
-            "modis_ndvi",
-            "viirs_ndvi",
-            "smap",
-            "landsat",
-        ],
+        choices=["modis_lst", "modis_ndvi", "viirs_ndvi", "smap", "landsat"],
     )
     parser.add_argument("--site-id", required=True)
     parser.add_argument("--year", type=int)
     parser.add_argument("--start-date", type=date.fromisoformat)
     parser.add_argument("--end-date", type=date.fromisoformat)
-    parser.add_argument("--max-days", type=int)
+    parser.add_argument("--max-days", type=int, help="stop after this number of days")
+    parser.add_argument("--workers", type=int, help="days that are downloaded at the same time")
+    parser.add_argument(
+        "--without-fusion-grid",
+        action="store_true",
+        help="write no 0.001 degree grid, which only the 100 m index needs; a later run "
+        "without this option adds it without a new download",
+    )
     parser.add_argument("--gee-project")
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
 
 
-def _date_range(args: argparse.Namespace) -> tuple[date, date]:
-    if args.start_date or args.end_date:
-        if not args.start_date or not args.end_date:
-            raise ValueError(
-                "--start-date and --end-date must be supplied together."
+def download_daily_block(
+    product: str,
+    site: Site,
+    days: list[date],
+    output_root: Path,
+    retries: int,
+    overwrite: bool,
+    with_fusion_grid: bool,
+    workers: int,
+) -> list[dict[str, object]]:
+    """Download several days of one daily product at the same time, in the order of the dates."""
+
+    def download(day: date) -> dict[str, object]:
+        return download_moderate_day(
+            product,
+            site,
+            day,
+            output_root,
+            retries,
+            overwrite,
+            with_fusion_grid,
+        )
+
+    rows = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for row in pool.map(download, days):
+            rows.append(row)
+            print(
+                f"{product} {site.site_id} {row['date']}: {row['status']} ({row['message']})",
+                flush=True,
             )
-        if args.start_date > args.end_date:
-            raise ValueError("--start-date must not follow --end-date.")
-        return args.start_date, args.end_date
-    if args.year is None:
-        raise ValueError("Provide --year or a start/end date range.")
-    days = dates_for_year(args.year)
-    if not days:
-        raise ValueError("Year is outside the buffered workflow period.")
-    return days[0], days[-1]
+    return rows
 
 
 def main() -> int:
     args = parse_args()
+    if args.max_days is not None and args.max_days < 1:
+        raise ValueError("--max-days must be positive.")
     config = load_config(CONFIG_PATH)
+    earth_engine = config["earth_engine"]
+    workers = int(earth_engine["workers"] if args.workers is None else args.workers)
+    if workers < 1:
+        raise ValueError("--workers must be positive.")
+    project = earth_engine_project(config, args.gee_project)
+    site = get_site(Path(config["paths"]["site_table"]), args.site_id)
+    wrs = target_landsat_wrs(site) if args.product == "landsat" else None
+    blocks = requested_blocks(args.year, args.start_date, args.end_date)
+    output_root = Path(config["paths"]["scratch_root"]) / "raw" / "gee"
+    inventory_root = Path(config["paths"]["scratch_root"]) / "inventory" / "raw"
+
     import ee
 
-    ee.Initialize(
-        project=args.gee_project or config["earth_engine"]["project"]
-    )
-    site = get_site(
-        Path(config["paths"]["source_site_csv"]),
-        args.site_id,
-    )
-    start, end = _date_range(args)
-    output_root = Path(config["paths"]["scratch_root"]) / "raw" / "gee"
-    inventory_root = (
-        Path(config["paths"]["scratch_root"]) / "inventory" / "raw"
-    )
-    inventory_root.mkdir(parents=True, exist_ok=True)
-    if args.product == "landsat":
-        wrs_path, wrs_row = target_landsat_wrs(config, site.site_id)
-        rows = download_landsat_range(
-            site=site,
-            start=start,
-            end=end,
-            wrs_path=wrs_path,
-            wrs_row=wrs_row,
-            output_root=output_root,
-            retries=int(config["earth_engine"]["retries"]),
-            max_bytes=int(
-                config["earth_engine"]["max_direct_bytes"]
-                * config["earth_engine"]["safety_fraction"]
-            ),
-            max_dimension=int(
-                config["earth_engine"]["max_grid_dimension"]
-            ),
-            overwrite=args.overwrite,
-        )
-        suffix = f"{start:%Y%m%d}_{end:%Y%m%d}"
-    else:
-        days = [
-            start + timedelta(days=offset)
-            for offset in range((end - start).days + 1)
-        ]
-        if args.max_days is not None:
-            if args.max_days < 1:
-                raise ValueError("--max-days must be positive.")
-            days = days[: args.max_days]
-        rows = [
-            download_moderate_day(
-                product=args.product,
+    ee.Initialize(project=project)
+    # A block with failures does not stop the later ones; the step reports them at the end.
+    failed = 0
+    for start, end in blocks:
+        if wrs is not None:
+            rows = download_landsat_range(
                 site=site,
-                day=day,
+                start=start,
+                end=end,
+                wrs_path=wrs[0],
+                wrs_row=wrs[1],
                 output_root=output_root,
-                retries=int(config["earth_engine"]["retries"]),
+                retries=int(earth_engine["retries"]),
+                max_bytes=int(earth_engine["max_direct_bytes"] * earth_engine["safety_fraction"]),
+                max_dimension=int(earth_engine["max_grid_dimension"]),
                 overwrite=args.overwrite,
             )
-            for day in days
-        ]
-        suffix = f"{start:%Y}"
-    inventory_path = (
-        inventory_root
-        / f"{args.product}_{site.site_id}_{suffix}.csv"
-    )
-    atomic_write_csv(rows, inventory_path, INVENTORY_FIELDS)
-    for row in rows:
-        print(
-            f"{row['product']} {row['site_id']} {row['date']}: "
-            f"{row['status']} ({row['message']})",
-            flush=True,
-        )
-    failed = sum(row["status"] == "failed" for row in rows)
-    print(f"wrote {inventory_path}; failed={failed}", flush=True)
+            label = f"{start:%Y%m%d}_{end:%Y%m%d}"
+        else:
+            days = [
+                start + timedelta(days=offset)
+                for offset in range((end - start).days + 1)
+            ][: args.max_days]
+            rows = download_daily_block(
+                args.product,
+                site,
+                days,
+                output_root,
+                int(earth_engine["retries"]),
+                args.overwrite,
+                not args.without_fusion_grid,
+                workers,
+            )
+            label = block_label(days[0], days[-1])
+        inventory_path = inventory_root / f"{args.product}_{site.site_id}_{label}.csv"
+        atomic_write_csv(rows, inventory_path, INVENTORY_FIELDS)
+        block_failed = sum(row["status"] == "failed" for row in rows)
+        failed += block_failed
+        print(f"wrote {inventory_path}; rows={len(rows)}, failed={block_failed}", flush=True)
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(2)

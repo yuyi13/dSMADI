@@ -1,34 +1,21 @@
+# Generated files: every script writes only into an outputs/ folder beside it
+**/outputs/
+
+# Local path settings, copied from the example file
+pipeline/global/config/paths.yaml
+
 # Python caches and local environments
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
-venv/
 
-# R session and package artifacts
+# Job logs
+logs/
+*.o[0-9]*
+
+# R and system leftovers
 .Rhistory
 .RData
 .Rproj.user/
-
-# Generated experiment outputs
-logs/
-*.out
-*.OU
-*.o[0-9]*
-examples/outputs/*
-figures/generated/*
-
-# Large or machine-local scientific products
-data/raw/
-data/derived/
-*.nc
-*.nc4
-*.h5
-*.hdf
-*.grib
-*.grib2
-
-# Editor and operating-system files
 .DS_Store
-*.swp
-*~

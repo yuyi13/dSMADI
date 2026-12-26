@@ -1,0 +1,26 @@
+# Python packages of the workflows in pipeline/global and pipeline/fluxnet.
+#
+#   python -m pip install -r pipeline/requirements.txt
+#
+# The workflows were tested with Python 3.12 and the versions behind each name.
+
+earthengine-api    # 1.7.15
+numba              # 0.68.1
+numpy              # 2.4.2
+pandas             # 3.0.1
+pyproj             # 3.7.2
+pyyaml             # 6.0.3
+rasterio           # 1.5.0
+requests           # 2.32.5
+certifi            # 2026.1.4
+
+# FLUXNET Shuttle, which finds and downloads FLUXNET archives (pipeline/fluxnet, step 1.1).
+# Leave it out when the program uv is installed: the step then runs the Shuttle through uv.
+fluxnet-shuttle @ git+https://github.com/fluxnet/shuttle.git@0.3.8
+
+# Only for OzFlux Level 3 files (pipeline/fluxnet, option --network ozflux).
+netcdf4            # 1.7.4
+xarray             # 2026.4.0
+
+# Only for the tests.
+pytest

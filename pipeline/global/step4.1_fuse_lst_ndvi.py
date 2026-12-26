@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 07_fuse.py
-Objective: Fuse SG-supported Landsat and moderate-resolution rasters with maintained Python ubESTARFM.
-Author: Yi Yu, OpenAI Codex
+Script: step4.1_fuse_lst_ndvi.py
+Objective: Fuse the gap-filled Landsat and moderate-resolution LST or NDVI of one site with ubESTARFM.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-22
-Last updated: 2026-08-25
-Inputs: Workflow configuration, gap-fill inventories, site, target, source, and date interval.
-Outputs: Gap-filled and raw-target-masked 0.001-degree fused GeoTIFFs, model caches, manifests, and inventory CSV files.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/07_fuse.py --help
-Dependencies: numpy, rasterio, pyyaml, maintained local ubestarfm package
+Last updated: 2026-12-25
+Inputs: Gap-filled rasters, masks, and inventories of step 3.1, and a local ubESTARFM checkout.
+Outputs: <scratch_root>/fused_gapfilled/, fused_masked/, fusion_models/, and inventory/fusion/.
+Usage: python pipeline/global/step4.1_fuse_lst_ndvi.py --site-id US-Mo3 --target ndvi --ndvi-source modis [--year 2020] [--overwrite]
+Dependencies: numba, numpy, pyyaml, rasterio, ubestarfm, git
 """
 
 from __future__ import annotations
@@ -28,7 +28,10 @@ import numpy as np
 import rasterio
 from rasterio.windows import Window
 
-from fusion_common import (
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from fusion_common import (  # noqa: E402
     ReferenceRecord,
     add_ubestarfm_to_path,
     apply_raw_mask_and_range,
@@ -43,18 +46,20 @@ from fusion_common import (
     select_reference_records,
     ubestarfm_identity,
 )
-from global_common import (
+from global_common import (  # noqa: E402
+    DOWNLOAD_END,
+    DOWNLOAD_START,
     GridSpec,
     Site,
     atomic_write_csv,
     get_site,
     landsat_wrs_from_scene_id,
     load_config,
+    requested_period,
     target_landsat_wrs,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 LST_PROCESSING_VERSION = (
     "python_ubestarfm_target_wrs_dual_lst_sg31_sg3m_v4"
@@ -197,6 +202,26 @@ def resolve_fusion_series(
         "modis_ndvi" if ndvi_source == "modis" else "viirs_ndvi"
     )
     return "landsat_ndvi", coarse_series, (-1.0, 1.0)
+
+
+def require_full_gapfill(
+    inventory_root: Path,
+    series: str,
+    site_id: str,
+) -> None:
+    """Require the gap-filled series of the whole download period.
+
+    The reference pairs come from the gap-fill inventories, so an inventory of a part of the
+    period would give other pairs.
+    """
+    path = inventory_root / (
+        f"{series}_{site_id}_{DOWNLOAD_START:%Y%m%d}_{DOWNLOAD_END:%Y%m%d}.csv"
+    )
+    if not path.is_file() or path.stat().st_size == 0:
+        raise FileNotFoundError(
+            f"Missing gap-fill inventory of the whole period: {path}. "
+            f"Run step 3.1 with --site-id {site_id} --series {series} first."
+        )
 
 
 def read_gapfill_inventory(
@@ -1016,14 +1041,26 @@ def run_fusion(
     return rows
 
 
+def available_cpus() -> int:
+    """Count the processors that this process may use; a PBS job sees its own share."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site-id", required=True)
     parser.add_argument("--target", choices=("lst", "ndvi"), required=True)
     parser.add_argument("--ndvi-source", choices=("modis", "viirs"))
-    parser.add_argument("--start-date", type=date.fromisoformat, required=True)
-    parser.add_argument("--end-date", type=date.fromisoformat, required=True)
-    parser.add_argument("--workers", type=int)
+    parser.add_argument("--year", type=int, help="fuse one year of the download period")
+    parser.add_argument("--start-date", type=date.fromisoformat)
+    parser.add_argument("--end-date", type=date.fromisoformat)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        help="threads; by default fusion.workers of the settings or the available processors",
+    )
     parser.add_argument("--target-batch-size", type=int)
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
@@ -1034,12 +1071,14 @@ def main() -> int:
     validate_target_arguments(args.target, args.ndvi_source)
     full_config = load_config(CONFIG_PATH)
     fusion_config = load_fusion_config(CONFIG_PATH)
-    site = get_site(
-        Path(full_config["paths"]["source_site_csv"]),
-        args.site_id,
-    )
+    site = get_site(Path(full_config["paths"]["site_table"]), args.site_id)
+    start, end = requested_period(args.year, args.start_date, args.end_date)
+    scratch_root = Path(full_config["paths"]["scratch_root"])
+    fine_series, coarse_series, _ = resolve_fusion_series(args.target, args.ndvi_source)
+    for series in (coarse_series, fine_series):
+        require_full_gapfill(scratch_root / "inventory" / "gapfill", series, site.site_id)
     workers = (
-        int(fusion_config["workers"])
+        min(int(fusion_config["workers"]), available_cpus())
         if args.workers is None
         else args.workers
     )
@@ -1050,16 +1089,16 @@ def main() -> int:
     )
     rows = run_fusion(
         site=site,
-        scratch_root=Path(full_config["paths"]["scratch_root"]),
+        scratch_root=scratch_root,
         config=fusion_config,
         target=args.target,
         ndvi_source=args.ndvi_source,
-        start=args.start_date,
-        end=args.end_date,
+        start=start,
+        end=end,
         workers=workers,
         target_batch_size=target_batch_size,
         overwrite=args.overwrite,
-        expected_wrs=target_landsat_wrs(full_config, site.site_id),
+        expected_wrs=target_landsat_wrs(site),
     )
     counts: dict[str, int] = {}
     for row in rows:

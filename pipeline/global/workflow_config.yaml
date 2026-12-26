@@ -1,32 +1,39 @@
+# Settings of the global workflow, the same for every site.
+#
+# The sites are listed in config/sites.csv. Storage folders and the Earth Engine project are
+# kept in the paths file, see config/paths.example.yaml. Entries marked [record] describe
+# choices that are fixed in the code, where they are part of file names, product definitions,
+# or processing versions. Changing such an entry here has no effect on the results.
+# tests/test_workflow_config.py checks that the records and the code agree.
+
 dates:
+  # The inputs start five months before the analysis period and end three months after it, so
+  # that gap filling, fusion, and the vegetation lag have data on both sides. For another
+  # period, change the four dates here.
   download_start: 2015-08-01
   download_end: 2024-03-31
+  # Period of the indices and of their monthly bounds.
   analysis_start: 2016-01-01
   analysis_end: 2023-12-31
+  # VCI is read this many days after soil moisture and LST.
   vci_lag_days: 14
 
-paths:
-  code_root: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability
-  scratch_root: /scratch/os22/yy4778/agri_drought/global
-  result_root: /g/data/ym05/agri_drought/global_transferability
-  figure_root: /g/data/ym05/agri_drought/figures/global_transferability
-  source_site_csv: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/landsat9_ndvi_final_three_sites_metadata.csv
-  normalized_site_csv: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/config/sites_normalized.csv
-  emissivity_root: /g/data/yx97/EO_collections/UW-Madison/BaselineFitEmis/broadband/monthly
-  ubestarfm_repo: /g/data/ym05/github/yuyi13/ubESTARFM
-  ubestarfm_python_src: /g/data/ym05/github/yuyi13/ubESTARFM/python/src
-  python: /g/data/yx97/softwares/geo_env/bin/python
-  rscript: /apps/R/4.5.0/bin/Rscript
-  uv: /home/603/yy4778/.local/bin/uv
+# Table of the sites, relative to the folder of this file. Step 1.1 adds and completes rows.
+site_table: config/sites.csv
 
 earth_engine:
-  project: yiyu-research
+  # Landsat scenes are requested in tiles that stay below max_direct_bytes * safety_fraction
+  # and below max_grid_dimension pixels per side.
   max_direct_bytes: 33554432
   safety_fraction: 0.75
   max_grid_dimension: 10000
   retries: 5
-  concurrent_downloaders: 3
+  # Days that step 1.2 downloads at the same time. Earth Engine limits the requests that run
+  # together in one project.
+  workers: 4
 
+# [record] Grids in degrees (EPSG:4326). The intermediate grids are the first of two
+# reprojection steps from the native product to the 0.05 and 0.001 degree grids.
 grids:
   moderate_resolution_degrees: 0.05
   fusion_resolution_degrees: 0.001
@@ -34,6 +41,7 @@ grids:
   lst_intermediate_resolution_degrees: 0.01
   smap_intermediate_resolution_degrees: 0.1
 
+# [record] Earth Engine collections, also written to the provenance file of step 7.1.
 products:
   modis_lst: MODIS/061/MOD21A1D
   modis_ndvi: MODIS/061/MCD43A4
@@ -43,98 +51,96 @@ products:
   landsat8: LANDSAT/LC08/C02/T1_L2
   landsat9: LANDSAT/LC09/C02/T1_L2
 
+# [record] Quality rules of the NDVI products, also written to the provenance file.
 quality_policies:
   mcd43a4_mandatory_qa: full_and_magnitude_inversions
-  mcd43a4_snow: retained_acknowledged_for_manuscript_discussion
+  mcd43a4_snow: retained
   vnp43ia4_mandatory_qa: full_and_magnitude_inversions
-  vnp43ia4_snow: retained_acknowledged_for_manuscript_discussion
+  vnp43ia4_snow: retained
 
 landsat:
-  target_wrs:
-    US-Mo3:
-      path: 25
-      row: 33
-    CH-Oe2:
-      path: 195
-      row: 27
-    CN-Dmn:
-      path: 133
-      row: 33
-  archive_selection_expectations:
-    US-Mo3:
-      total: 1223
-      selected: 206
-      excluded: 1017
-    CH-Oe2:
-      total: 1230
-      selected: 201
-      excluded: 1029
-    CN-Dmn:
-      total: 953
-      selected: 235
-      excluded: 718
+  # [record] Number of Landsat scenes behind the results of the paper, on the path and row of
+  # each site. Steps 2.2 and 7.1 compare a site with its record as long as the download period
+  # is the same. Another site passes when it has scenes.
+  record:
+    start: 2015-08-01
+    end: 2024-03-31
+    scenes:
+      CH-Oe2: 201
+      US-Mo3: 206
+      CN-Dmn: 235
 
 era5_netrad:
+  # Sampling scale in metres of the point extraction.
   scale_m: 11132
+  # [record] Bands, accumulation interval, and meaning of the time stamp.
   interval_seconds: 3600
   solar_band: surface_net_solar_radiation_hourly
   thermal_band: surface_net_thermal_radiation_hourly
   timestamp_semantics: interval_end
 
 fusion:
+  # [record] NDVI source of steps 5.1, 6.1, and 6.2 when --ndvi-source is not given, and the
+  # fusion engine.
   default_ndvi_source: modis
   engine: python
+  # ubESTARFM settings.
   method: zero_bias
   window_radius: 25
   patch_size: 200
   workers: 25
   target_batch_size: 16
   block_size: 256
+  # Accepted LST range in kelvin of the Landsat preparation (step 2.4). Steps 3.1 and 4.1 use
+  # the same range, which is fixed in their code.
   lst_min: 250
   lst_max: 350
+  # [record] Accepted NDVI range.
   ndvi_min: -1
   ndvi_max: 1
+  # A Landsat scene can serve as reference pair when at least this fraction is clear.
   clear_fraction_min: 0.80
+  # Quadratic gap filling (step 3.1). The window lengths are named in the processing versions
+  # of steps 3.1, 3.2, 4.1, and 7.1, so change both together.
   sg:
     polynomial_order: 2
-    # Retained VIIRS NDVI support contract.
+    # VIIRS NDVI.
     daily_window_days: 17
     daily_half_window_days: 8
     daily_min_valid: 5
+    # [record] Scene-based Landsat windows of an earlier version. LST and NDVI now use the
+    # calendar windows below.
     landsat_window_scenes: 5
     landsat_half_window_scenes: 2
     landsat_min_valid: 3
-    # MODIS continuity rebuild contracts.
+    # MODIS LST and NDVI.
     modis_lst_window_days: 31
     modis_lst_half_window_days: 15
     modis_lst_min_valid: 5
     modis_ndvi_window_days: 31
     modis_ndvi_half_window_days: 15
     modis_ndvi_min_valid: 5
+    # Landsat LST and NDVI, counted in calendar days.
     landsat_lst_window_days: 91
     landsat_lst_half_window_days: 45
     landsat_lst_min_valid: 3
     landsat_ndvi_window_days: 91
     landsat_ndvi_half_window_days: 45
     landsat_ndvi_min_valid: 3
+    # A gap is filled only when observations exist before and after it.
     require_both_sides: true
 
 indices:
+  # Fused series used by the 100 m index: gapfilled or masked.
   highres_fusion_variant: gapfilled
+  # Quantiles that define the monthly bounds, and the range kept for each condition index.
   lower_quantile: 0.025
   upper_quantile: 0.975
   clamp_min: 0.025
   clamp_max: 0.975
+  # Base of the logarithmic scaling, log(SMADI + 1, base).
   log_base: 40
 
 fluxnet:
-  shuttle_version: 0.3.8
-  site_ids:
-    - CH-Oe2
-    - US-Mo3
-    - CN-Dmn
+  # Largest gap between a tower record and 10:00 local solar time.
   max_tower_time_difference_minutes: 30
-  standard_utc_offset_hours:
-    CH-Oe2: 1
-    US-Mo3: -6
-    CN-Dmn: 8

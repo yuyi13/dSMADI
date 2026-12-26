@@ -1,15 +1,19 @@
 #!/usr/bin/env Rscript
 # Script: test_evaluation.R
-# Objective: Verify evaluation metrics, raster extraction, weekly medians, shared samples, and Priestley-Taylor calculations.
-# Author: Yi Yu, OpenAI Codex
+# Objective: Check the correlations, weekly medians, shared samples, raster extraction, and Priestley-Taylor equations.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-06-20
-# Last updated: 2026-08-25
-# Inputs: Pure functions from 09_evaluate_transferability.R.
-# Outputs: Stopifnot-based R test status.
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_evaluation.R
-# Dependencies: Base R
+# Last updated: 2026-12-25
+# Inputs: Functions of step6.1_evaluate_at_towers.R and synthetic values.
+# Outputs: The line "test_evaluation.R passed", or an error.
+# Usage: Rscript pipeline/global/tests/test_evaluation.R
+# Dependencies: R package terra
 
-source("/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/09_evaluate_transferability.R")
+# Folder of the workflow. R writes a space in the path of the script as ~+~.
+test_file     <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+test_file     <- gsub("~+~", " ", test_file, fixed = TRUE)
+workflow_root <- dirname(dirname(normalizePath(test_file)))
+source(file.path(workflow_root, "step6.1_evaluate_at_towers.R"))
 
 metrics <- calculate_metrics(c(1, 2, 3), c(1, 3, 2))
 stopifnot(metrics$n == 3)

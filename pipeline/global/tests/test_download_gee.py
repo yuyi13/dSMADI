@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Script: test_download_gee.py
-Objective: Verify exact intermediate grids, local resampling, Landsat tiling, and output naming.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the grids, the resampling, the restart, the Landsat tiling, and the file names of the downloads.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Temporary rasters and deterministic site definitions.
-Outputs: Pytest pass or failure status.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_download_gee.py
-Dependencies: pytest, numpy, rasterio, pyproj
+Last updated: 2026-12-25
+Inputs: Temporary rasters and a synthetic site.
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/global/tests/test_download_gee.py
+Dependencies: pytest and the packages of steps 1.2 and 2.4
 """
 
 from datetime import date
@@ -25,14 +25,14 @@ from gee_products import intermediate_parameters
 from global_common import GridSpec, validate_raster
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "01_download_gee.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "step1.2_download_satellite_inputs.py"
 SPEC = importlib.util.spec_from_file_location("download_gee", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
 def load_landsat_module():
-    script = Path(__file__).resolve().parents[1] / "05_prepare_landsat.py"
+    script = Path(__file__).resolve().parents[1] / "step2.4_prepare_landsat.py"
     spec = importlib.util.spec_from_file_location(
         "prepare_landsat",
         script,
@@ -98,6 +98,66 @@ def test_product_output_paths_are_separate_by_grid(site, tmp_path):
     )
     assert paths.moderate.name == "modis_ndvi_TEST_20200102_0p05.tif"
     assert paths.fusion.name == "modis_ndvi_TEST_20200102_0p001.tif"
+
+
+@pytest.fixture
+def fake_earth_engine(monkeypatch, site):
+    """Replace the requests of step 1.2 by a synthetic image and count them."""
+    requests = []
+
+    class FakeImage:
+        def getDownloadURL(self, parameters):
+            return "https://example.org/image"
+
+    def fake_download(url, path, retries=5):
+        requests.append(path.name)
+        create_test_raster(path, site, 0.005, 0.4)
+
+    monkeypatch.setattr(MODULE, "_source_exists", lambda *arguments: True)
+    monkeypatch.setattr(MODULE, "build_daily_image", lambda *arguments: FakeImage())
+    monkeypatch.setattr(MODULE, "stream_download", fake_download)
+    return requests
+
+
+def test_the_fusion_grid_is_added_without_a_new_download(site, tmp_path, fake_earth_engine):
+    day = date(2020, 1, 1)
+    arguments = ("modis_ndvi", site, day, tmp_path, 1, False)
+    paths = MODULE.moderate_output_paths(tmp_path, "modis_ndvi", site, day)
+
+    first = MODULE.download_moderate_day(*arguments, with_fusion_grid=False)
+    assert (first["status"], first["message"], first["fusion_path"]) == ("downloaded", "ok", "")
+    assert paths.moderate.is_file() and not paths.fusion.exists()
+    again = MODULE.download_moderate_day(*arguments, with_fusion_grid=False)
+    assert again["status"] == "skipped_valid"
+
+    second = MODULE.download_moderate_day(*arguments, with_fusion_grid=True)
+    assert (second["status"], second["fusion_path"]) == ("downloaded", str(paths.fusion))
+    assert len(fake_earth_engine) == 1
+    with rasterio.open(paths.fusion) as dataset:
+        assert dataset.shape == GridSpec.for_site(site, 0.001).shape
+        assert np.allclose(dataset.read(1), 0.4)
+    assert not list(tmp_path.rglob("*.part.tif"))
+
+
+def test_a_failed_request_is_recorded_and_leaves_no_file(site, tmp_path, monkeypatch, fake_earth_engine):
+    def broken_download(url, path, retries=5):
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(MODULE, "stream_download", broken_download)
+    row = MODULE.download_moderate_day(
+        "modis_ndvi", site, date(2020, 1, 1), tmp_path, 1, False
+    )
+    assert (row["status"], row["message"]) == ("failed", "connection lost")
+    assert not list(tmp_path.rglob("*.tif"))
+
+
+def test_a_block_keeps_the_order_of_its_days(site, tmp_path, fake_earth_engine):
+    days = [date(2020, 1, day) for day in range(1, 9)]
+    rows = MODULE.download_daily_block(
+        "modis_ndvi", site, days, tmp_path, 1, False, False, workers=4
+    )
+    assert [row["date"] for row in rows] == [day.isoformat() for day in days]
+    assert {row["status"] for row in rows} == {"downloaded"}
 
 
 def test_landsat_request_is_split_below_safety_limit(site):

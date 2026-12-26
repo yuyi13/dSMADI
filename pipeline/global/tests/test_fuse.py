@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """
 Script: test_fuse.py
-Objective: Verify maintained ubESTARFM provenance, pairing, caching, batching, masking, and fusion outputs.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the reference pairs, model caches, batches, masks, and outputs of the fusion.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-22
-Last updated: 2026-08-25
-Inputs: Synthetic raster records, files, and model manifests.
-Outputs: Pytest assertions.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_fuse.py
-Dependencies: pytest, numpy, rasterio
+Last updated: 2026-12-25
+Inputs: Synthetic rasters and manifests, and the ubESTARFM checkout named in UBESTARFM_REPO (optional).
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/global/tests/test_fuse.py
+Dependencies: pytest and the packages of step 4.1
 """
 
 import csv
 from datetime import date
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -44,9 +45,14 @@ from global_common import Site
 
 ROOT = Path(__file__).resolve().parents[1]
 
+needs_ubestarfm = pytest.mark.skipif(
+    not os.environ.get("UBESTARFM_REPO"),
+    reason="Set UBESTARFM_REPO to a Git checkout of ubESTARFM to run this test.",
+)
+
 
 def load_fusion_module():
-    script = ROOT / "07_fuse.py"
+    script = ROOT / "step4.1_fuse_lst_ndvi.py"
     spec = importlib.util.spec_from_file_location("global_fuse_cli", script)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to load fusion script: {script}")
@@ -101,13 +107,14 @@ def test_fusion_versions_encode_source_specific_sg_contracts():
     )
 
 
+@needs_ubestarfm
 def test_ubestarfm_identity_uses_local_repository():
     config = load_fusion_config(ROOT / "workflow_config.yaml")
     identity = ubestarfm_identity(config)
     assert identity["package"] == "ubestarfm"
     assert identity["version"]
     assert len(identity["commit"]) == 40
-    assert identity["repo"].endswith("/github/yuyi13/ubESTARFM")
+    assert identity["repo"] == str(Path(os.environ["UBESTARFM_REPO"]).resolve())
 
 
 def test_cache_key_changes_with_input_content(tmp_path):
@@ -543,6 +550,7 @@ def test_injected_engine_batches_masks_and_reuses_cache(tmp_path):
     assert all(row["reference_date_2"] == "2020-01-20" for row in rerun)
 
 
+@needs_ubestarfm
 def test_local_ubestarfm_fixture_runs():
     config = load_fusion_config(ROOT / "workflow_config.yaml")
     add_ubestarfm_to_path(config)
@@ -569,6 +577,7 @@ def test_local_ubestarfm_fixture_runs():
     assert np.isfinite(prediction.values).any()
 
 
+@needs_ubestarfm
 def test_real_engine_fusion_pilot_reuses_cache_and_target_mask(tmp_path):
     module = load_fusion_module()
     site = Site(

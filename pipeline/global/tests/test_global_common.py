@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Script: test_global_common.py
-Objective: Verify shared dates, site parsing, grids, local-solar timing, and raster validation.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the shared dates, the site table, grids, solar times, raster validation, and output audits.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Global workflow metadata and temporary rasters.
-Outputs: Pytest pass or failure status.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_global_common.py
-Dependencies: pytest, numpy, rasterio
+Last updated: 2026-12-25
+Inputs: Site table, workflow_config.yaml, and temporary rasters.
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/global/tests/test_global_common.py
+Dependencies: pytest and the packages of steps 2.1 and 7.1
 """
 
 from datetime import date, datetime, timezone
@@ -19,6 +19,7 @@ from pathlib import Path
 import sys
 
 import numpy as np
+import pytest
 import rasterio
 from rasterio.transform import Affine, from_origin
 
@@ -29,25 +30,32 @@ from global_common import (
     DOWNLOAD_START,
     GridSpec,
     atomic_write_csv,
+    block_label,
     dates_for_year,
+    get_site,
     landsat_scene_matches_wrs,
     landsat_wrs_from_scene_id,
     load_config,
     load_sites,
     local_solar_target_utc,
+    read_site_rows,
+    recorded_landsat_scenes,
+    requested_blocks,
+    requested_period,
+    select_sites,
+    site_from_row,
+    step_path,
     target_landsat_wrs,
     validate_raster,
 )
 
 
-SOURCE_CSV = Path(
-    "/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/"
-    "landsat9_ndvi_final_three_sites_metadata.csv"
-)
+ROOT = Path(__file__).resolve().parents[1]
+SITE_TABLE = ROOT / "config" / "sites.csv"
 
 
 def load_output_audit():
-    script = SOURCE_CSV.parent / "11_audit_outputs.py"
+    script = ROOT / "step7.1_audit_outputs.py"
     spec = importlib.util.spec_from_file_location("audit_outputs", script)
     module = importlib.util.module_from_spec(spec)
     sys.modules["audit_outputs"] = module
@@ -56,7 +64,7 @@ def load_output_audit():
 
 
 def load_raw_audit():
-    script = SOURCE_CSV.parent / "03_audit_raw.py"
+    script = ROOT / "step2.1_audit_raw_data.py"
     spec = importlib.util.spec_from_file_location("audit_raw", script)
     module = importlib.util.module_from_spec(spec)
     sys.modules["audit_raw"] = module
@@ -64,7 +72,7 @@ def load_raw_audit():
     return module
 
 
-def test_approved_date_ranges():
+def test_configured_date_ranges():
     assert DOWNLOAD_START == date(2015, 8, 1)
     assert DOWNLOAD_END == date(2024, 3, 31)
     assert ANALYSIS_START == date(2016, 1, 1)
@@ -75,33 +83,127 @@ def test_approved_date_ranges():
     assert dates_for_year(2014) == []
 
 
-def test_authoritative_sites_have_exact_one_degree_bounds():
-    sites = load_sites(SOURCE_CSV)
-    assert [site.site_id for site in sites] == [
-        "CH-Oe2",
-        "US-Mo3",
-        "CN-Dmn",
+def test_dates_of_a_step_follow_the_options():
+    assert requested_period() == (DOWNLOAD_START, DOWNLOAD_END)
+    assert requested_period(year=2015) == (DOWNLOAD_START, date(2015, 12, 31))
+    assert requested_period(start=date(2020, 2, 1)) == (date(2020, 2, 1), DOWNLOAD_END)
+    with pytest.raises(ValueError, match="outside the download period"):
+        requested_period(year=2014)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        requested_period(year=2020, end=date(2020, 2, 1))
+    with pytest.raises(ValueError, match="must not follow"):
+        requested_period(start=date(2020, 2, 1), end=date(2020, 1, 1))
+
+
+def test_downloads_are_split_into_years_with_a_name_each():
+    blocks = requested_blocks()
+    assert len(blocks) == 10
+    assert blocks[0] == (DOWNLOAD_START, date(2015, 12, 31))
+    assert blocks[-1] == (date(2024, 1, 1), DOWNLOAD_END)
+    assert [block_label(*block) for block in blocks] == [
+        str(year) for year in range(2015, 2025)
     ]
-    for site in sites:
-        assert site.width == 1.0
-        assert site.height == 1.0
-        assert site.min_lon < site.lon < site.max_lon
-        assert site.min_lat < site.lat < site.max_lat
+    assert block_label(date(2020, 1, 1), date(2020, 1, 31)) == "20200101_20200131"
 
 
-def test_target_landsat_wrs_lookup_and_scene_parsing():
-    config = load_config(SOURCE_CSV.parent / "workflow_config.yaml")
-    assert target_landsat_wrs(config, "US-Mo3") == (25, 33)
-    assert target_landsat_wrs(config, "CH-Oe2") == (195, 27)
-    assert target_landsat_wrs(config, "CN-Dmn") == (133, 33)
+def test_site_table_holds_the_sites_of_the_paper():
+    sites = {site.site_id: site for site in load_sites(SITE_TABLE)}
+    assert {"CH-Oe2", "US-Mo3", "CN-Dmn"} <= set(sites)
+    assert sites["CH-Oe2"].bounds == (7.2, 46.8, 8.2, 47.8)
+    assert sites["US-Mo3"].bounds == (-92.6, 38.7, -91.6, 39.7)
+    assert sites["CN-Dmn"].bounds == (99.9, 38.4, 100.9, 39.4)
+    assert target_landsat_wrs(sites["CH-Oe2"]) == (195, 27)
+    assert target_landsat_wrs(sites["US-Mo3"]) == (25, 33)
+    assert target_landsat_wrs(sites["CN-Dmn"]) == (133, 33)
+    assert [
+        sites[site_id].utc_offset_hours for site_id in ("CH-Oe2", "US-Mo3", "CN-Dmn")
+    ] == [1.0, -6.0, 8.0]
+
+
+def site_row(**changes: str) -> dict[str, str]:
+    """Return the first row of the site table with some cells replaced."""
+    return read_site_rows(SITE_TABLE)[0] | changes
+
+
+def test_a_site_row_needs_its_box_but_no_landsat_or_offset():
+    site = site_from_row(site_row(landsat_path="", landsat_row="", utc_offset_hours=""))
+    assert (site.landsat_path, site.landsat_row, site.utc_offset_hours) == (None, None, None)
+    with pytest.raises(ValueError, match="step 1.1 finds them"):
+        target_landsat_wrs(site)
+    with pytest.raises(ValueError, match="lacks max_lat in the site table; step 1.1"):
+        site_from_row(site_row(max_lat=""))
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"site_id": "Site_1"}, "Invalid site ID"),
+        ({"site_id": "Site-20200101"}, "Invalid site ID"),
+        ({"max_lon": "8.3"}, "longitude span is not 1 degree"),
+        ({"lat": "50"}, "latitude is outside its bounds"),
+        ({"lat": "north"}, "invalid lat"),
+        ({"landsat_path": "234"}, "invalid Landsat path and row"),
+        ({"landsat_row": ""}, "both landsat_path and landsat_row"),
+        ({"utc_offset_hours": "15"}, "invalid utc_offset_hours"),
+    ],
+)
+def test_invalid_site_rows_are_rejected(changes, message):
+    with pytest.raises(ValueError, match=message):
+        site_from_row(site_row(**changes))
+
+
+def test_a_step_takes_one_site_or_the_whole_table():
+    config = load_config(ROOT / "workflow_config.yaml")
+    assert [site.site_id for site in select_sites(config, "US-Mo3")] == ["US-Mo3"]
+    assert len(select_sites(config, None)) == len(load_sites(SITE_TABLE))
+    with pytest.raises(ValueError, match="Unknown site ID: XX-Abc.*step 1.1 adds a site"):
+        get_site(SITE_TABLE, "XX-Abc")
+
+
+def test_steps_for_towers_and_100_m_leave_out_sites_without_their_columns(tmp_path):
+    table = tmp_path / "sites.csv"
+    rows = read_site_rows(SITE_TABLE)
+    rows.append(
+        site_row(site_id="Plain", landsat_path="", landsat_row="", utc_offset_hours="")
+    )
+    atomic_write_csv(rows, table, list(rows[0]))
+    config = {"paths": {"site_table": str(table)}}
+    names = [site.site_id for site in select_sites(config, None)]
+    assert names[-1] == "Plain"
+    for column in ("landsat_path", "utc_offset_hours"):
+        assert [site.site_id for site in select_sites(config, None, column)] == names[:-1]
+    atomic_write_csv(rows[-1:], table, list(rows[0]))
+    with pytest.raises(ValueError, match="No site of the site table has a value for landsat_path"):
+        select_sites(config, None, "landsat_path")
+
+
+def test_scene_counts_are_on_record_for_the_paper_only(monkeypatch):
+    config = load_config(ROOT / "workflow_config.yaml")
+    assert recorded_landsat_scenes(config, "US-Mo3") == 206
+    assert recorded_landsat_scenes(config, "Narrabri") is None
+    monkeypatch.setattr("global_common.DOWNLOAD_END", date(2025, 3, 31))
+    assert recorded_landsat_scenes(config, "US-Mo3") is None
+
+
+def test_landsat_scene_ids_carry_the_path_and_row():
     scene_id = "2_LC09_025033_20230602"
     assert landsat_wrs_from_scene_id(scene_id) == (25, 33)
     assert landsat_scene_matches_wrs(scene_id, 25, 33)
     assert not landsat_scene_matches_wrs(scene_id, 24, 33)
 
 
+def test_a_missing_path_of_one_step_is_named_when_the_step_needs_it():
+    config = load_config(ROOT / "workflow_config.yaml")
+    with pytest.raises(ValueError, match="This step needs the entry paths.emissivity_root"):
+        step_path(config, "emissivity_root")
+    # The archives have a default folder, so that both workflows meet without a setting.
+    assert Path(config["paths"]["fluxnet_root"]) == (
+        ROOT.parent / "fluxnet" / "outputs" / "archives"
+    )
+
+
 def test_exact_one_degree_grids():
-    site = load_sites(SOURCE_CSV)[0]
+    site = load_sites(SITE_TABLE)[0]
     assert GridSpec.for_site(site, 0.005).shape == (200, 200)
     assert GridSpec.for_site(site, 0.01).shape == (100, 100)
     assert GridSpec.for_site(site, 0.05).shape == (20, 20)
@@ -477,7 +579,7 @@ def valid_model_manifest(tmp_path):
         "ubestarfm": {
             "version": "3.0.0.dev0",
             "commit": "a" * 40,
-            "repo": "/g/data/ym05/github/yuyi13/ubESTARFM",
+            "repo": "/fixture/ubESTARFM",
         },
         "fingerprints": fingerprints,
     }

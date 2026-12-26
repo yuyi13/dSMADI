@@ -2,13 +2,13 @@
 """
 Script: gee_products.py
 Objective: Define Earth Engine product expressions, QA masks, timing selection, and reprojection specifications.
-Author: Yi Yu, OpenAI Codex
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
 Last updated: 2026-08-25
 Inputs: Product key, date, site definition, and Earth Engine collections.
 Outputs: Product specifications, Earth Engine images, and download parameters.
-Usage: Import from /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/01_download_gee.py.
-Dependencies: earthengine-api
+Usage: Imported by step1.2_download_satellite_inputs.py and step2.4_prepare_landsat.py.
+Dependencies: earthengine-api, global_common
 """
 
 from __future__ import annotations

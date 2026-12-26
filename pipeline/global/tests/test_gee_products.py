@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
 Script: test_gee_products.py
-Objective: Verify product specifications, quality policies, scaling constants, and Earth Engine-independent timing helpers.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the product definitions, quality rules, scale factors, and the time selection of the downloads.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Product definitions and deterministic scalar values.
-Outputs: Pytest pass or failure status.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_gee_products.py
+Last updated: 2026-12-25
+Inputs: Product definitions and single values.
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/global/tests/test_gee_products.py
 Dependencies: pytest
 """
 

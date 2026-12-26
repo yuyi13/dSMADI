@@ -1,22 +1,31 @@
 #!/usr/bin/env Rscript
-# Script: 08_compute_smadi.R
-# Objective: Compute moderate, high-resolution, and tower condition indices and lagged SMADI.
-# Author: Yi Yu, OpenAI Codex
+# Script: step5.1_calculate_smadi.R
+# Objective: Calculate the condition indices and the SMADI of one site at 5 km, 100 m, and tower scale.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-06-20
-# Last updated: 2026-08-25
-# Inputs: SMAP surface soil moisture, SG-filled native 5 km LST/NDVI, gap-filled fused 100 m LST/NDVI, and prepared FLUXNET daily tables.
-# Outputs: Monthly climatologies, daily condition-index/SMADI rasters, tower SMADI CSVs, and inventories.
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/08_compute_smadi.R --site-id US-Mo3 --ndvi-source modis --scale all
+# Last updated: 2026-12-25
+# Inputs: SMAP surface soil moisture (step 1.2), tower tables (2.3), gap-filled 5 km LST and NDVI (3.1), and fused 100 m LST and NDVI (4.1).
+# Outputs: <scratch_root>/indices/ (monthly bounds and daily rasters), <scratch_root>/inventory/indices/, and <result_root>/tower/.
+# Usage: Rscript pipeline/global/step5.1_calculate_smadi.R --site-id US-Mo3 [--ndvi-source modis|viirs] [--scale moderate|highres|tower|all] [--overwrite]
 # Dependencies: R packages yaml and terra
 
-global_root <- "/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability"
-source(file.path(global_root, "global_helpers.R"))
+# Folder of the workflow. The tests define workflow_root before they source this script.
+if (!exists("workflow_root")) {
+  script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+  # R writes a space in the path of the script as ~+~.
+  script_file   <- gsub("~+~", " ", script_file, fixed = TRUE)
+  workflow_root <- dirname(normalizePath(script_file))
+}
+source(file.path(workflow_root, "functions", "global_helpers.R"))
 
+# Version of the inputs and settings behind each NDVI source, written to the inventories and
+# checked by step 7.1.
 SMADI_PROCESSING_VERSIONS <- c(
   modis = "smadi_global_modis_lst_ndvi_sg31_sg3m_v6",
   viirs = "smadi_global_vnp43ia4_all_processed_lst_sg31_sg3m_v5"
 )
 
+# Return the processing version of one NDVI source.
 smadi_processing_version <- function(ndvi_source) {
   if (!ndvi_source %in% names(SMADI_PROCESSING_VERSIONS)) {
     stop(sprintf("Unsupported NDVI source: %s", ndvi_source))
@@ -24,13 +33,15 @@ smadi_processing_version <- function(ndvi_source) {
   unname(SMADI_PROCESSING_VERSIONS[[ndvi_source]])
 }
 
+# Limit a condition index to its accepted range. The lower limit above zero keeps the division
+# by VCI finite.
 clamp_ci <- function(x, lower = 0.025, upper = 0.975) {
   if (inherits(x, "SpatRaster")) {
     x[!is.finite(x)] <- NA
     return(terra::clamp(
       x,
-      lower = lower,
-      upper = upper,
+      lower  = lower,
+      upper  = upper,
       values = TRUE
     ))
   }
@@ -39,47 +50,54 @@ clamp_ci <- function(x, lower = 0.025, upper = 0.975) {
   result
 }
 
+# Reversed soil moisture condition index: 1 in the driest and 0 in the wettest state.
 calculate_rsmci <- function(sm, sm_min, sm_max) {
   denominator <- sm_max - sm_min
-  result <- 1 - (sm - sm_min) / denominator
+  result      <- 1 - (sm - sm_min) / denominator
   result[denominator == 0 | !is.finite(result)] <- NA
   result
 }
 
+# Reversed temperature condition index: 1 in the hottest and 0 in the coolest state.
 calculate_rtci <- function(lst, lst_min, lst_max) {
   denominator <- lst_max - lst_min
-  result <- (lst - lst_min) / denominator
+  result      <- (lst - lst_min) / denominator
   result[denominator == 0 | !is.finite(result)] <- NA
   result
 }
 
+# Vegetation condition index: 1 at the greenest and 0 at the least green state.
 calculate_vci <- function(ndvi, ndvi_min, ndvi_max) {
   denominator <- ndvi_max - ndvi_min
-  result <- (ndvi - ndvi_min) / denominator
+  result      <- (ndvi - ndvi_min) / denominator
   result[denominator == 0 | !is.finite(result)] <- NA
   result
 }
 
+# SMADI = rSMCI * rTCI / VCI, with the VCI of a later date.
 calculate_smadi_raw <- function(rsmci, rtci, vci_lagged) {
   result <- rsmci * rtci / vci_lagged
   result[vci_lagged <= 0 | !is.finite(result)] <- NA
   result
 }
 
+# Logarithmic scaling of SMADI.
 calculate_smadi_log <- function(smadi_raw, base = 40) {
   result <- log(smadi_raw + 1, base = base)
   result[smadi_raw < 0 | !is.finite(result)] <- NA
   result
 }
 
+# Give each date the VCI that is lag_days later, or NA when that date is absent.
 lag_vci_forward <- function(dates, vci, lag_days = 14) {
   target_dates <- as.Date(dates) + lag_days
-  match_index <- match(target_dates, as.Date(dates))
-  result <- vci[match_index]
+  match_index  <- match(target_dates, as.Date(dates))
+  result       <- vci[match_index]
   result[is.na(match_index)] <- NA
   result
 }
 
+# Index raster files by the date in their names; the first file of a date is kept.
 named_file_map <- function(files) {
   dates <- dates_from_paths(files)
   keep  <- !is.na(dates)
@@ -90,6 +108,7 @@ named_file_map <- function(files) {
   stats::setNames(files, as.character(dates))
 }
 
+# Return the file of one date, or NULL when there is none.
 map_value <- function(file_map, key) {
   key <- as.character(key)
   if (!key %in% names(file_map)) {
@@ -98,6 +117,7 @@ map_value <- function(file_map, key) {
   unname(file_map[[key]])
 }
 
+# Find a band by name or number and stop with the file name when it is absent.
 raster_band_index <- function(raster, band, path) {
   if (is.character(band)) {
     band_index <- match(band, names(raster))
@@ -123,11 +143,14 @@ raster_band_index <- function(raster, band, path) {
   band_index
 }
 
+# Read one band of a raster file.
 read_raster_band <- function(path, band) {
   raster <- terra::rast(path)
   raster[[raster_band_index(raster, band, path)]]
 }
 
+# Write the lower and upper bound of each calendar month, pixel by pixel. Existing bounds are
+# reused unless overwrite is TRUE.
 monthly_quantile_rasters <- function(
   files,
   output_root,
@@ -135,12 +158,12 @@ monthly_quantile_rasters <- function(
   lower_probability,
   upper_probability,
   overwrite = FALSE,
-  band = 1
+  band      = 1
 ) {
   if (length(files) == 0) {
     stop(sprintf("No files supplied for %s climatology.", variable))
   }
-  dates <- dates_from_paths(files)
+  dates   <- dates_from_paths(files)
   outputs <- vector("list", 12)
   for (month in seq_len(12)) {
     selected <- files[as.integer(format(dates, "%m")) == month]
@@ -179,7 +202,7 @@ monthly_quantile_rasters <- function(
             probs = c(lower_probability, upper_probability),
             na.rm = TRUE,
             names = FALSE,
-            type = 7
+            type  = 7
           )
         }
       )
@@ -188,13 +211,13 @@ monthly_quantile_rasters <- function(
         quantiles[["lower"]],
         lower_path,
         overwrite = TRUE,
-        datatype = "FLT4S"
+        datatype  = "FLT4S"
       )
       terra::writeRaster(
         quantiles[["upper"]],
         upper_path,
         overwrite = TRUE,
-        datatype = "FLT4S"
+        datatype  = "FLT4S"
       )
     }
     outputs[[month]] <- list(lower = lower_path, upper = upper_path)
@@ -202,6 +225,7 @@ monthly_quantile_rasters <- function(
   outputs
 }
 
+# Write one daily index raster. An existing file is kept unless overwrite is TRUE.
 write_index_raster <- function(rst, path, name, overwrite = FALSE) {
   if (file.exists(path) && !isTRUE(overwrite)) {
     return(invisible(path))
@@ -212,14 +236,20 @@ write_index_raster <- function(rst, path, name, overwrite = FALSE) {
     rst,
     path,
     overwrite = TRUE,
-    datatype = "FLT4S",
-    gdal = c("COMPRESS=DEFLATE", "PREDICTOR=3")
+    datatype  = "FLT4S",
+    gdal      = c("COMPRESS=DEFLATE", "PREDICTOR=3")
   )
   invisible(path)
 }
 
+# List the soil moisture, LST, and NDVI rasters of one site at 5 km (moderate) or 100 m
+# (highres).
 raster_sources <- function(config, site_id, ndvi_source, scale) {
-  ndvi_product <- if (ndvi_source == "modis") "modis_ndvi" else "viirs_ndvi"
+  ndvi_product <- if (ndvi_source == "modis") {
+    "modis_ndvi"
+  } else {
+    "viirs_ndvi"
+  }
   if (scale == "moderate") {
     list(
       sm = list.files(
@@ -277,6 +307,7 @@ raster_sources <- function(config, site_id, ndvi_source, scale) {
   }
 }
 
+# Calculate the monthly bounds and the daily index rasters of one site at one raster scale.
 compute_raster_scale <- function(
   config,
   site,
@@ -284,14 +315,15 @@ compute_raster_scale <- function(
   scale,
   overwrite = FALSE
 ) {
-  sources <- raster_sources(config, site$site_id, ndvi_source, scale)
-  maps <- lapply(sources[c("sm", "lst", "ndvi")], named_file_map)
+  sources        <- raster_sources(config, site$site_id, ndvi_source, scale)
+  maps           <- lapply(sources[c("sm", "lst", "ndvi")], named_file_map)
   analysis_start <- as.Date(config$dates$analysis_start)
   analysis_end   <- as.Date(config$dates$analysis_end)
   filter_analysis <- function(files) {
     dates <- dates_from_paths(files)
     files[dates >= analysis_start & dates <= analysis_end]
   }
+  # The 100 m products are kept apart by fusion variant.
   variant_path <- if (scale == "highres") {
     sources$fusion_variant
   } else {
@@ -352,8 +384,8 @@ compute_raster_scale <- function(
   )
   inventory <- vector("list", length(dates))
   for (index in seq_along(dates)) {
-    day <- dates[[index]]
-    key <- as.character(day)
+    day     <- dates[[index]]
+    key     <- as.character(day)
     lag_key <- as.character(day + config$dates$vci_lag_days)
     required <- c(
       map_value(maps$sm, key),
@@ -386,11 +418,11 @@ compute_raster_scale <- function(
     message <- "SM, LST, or date+14 NDVI unavailable"
     if (length(required) == 3 && all(file.exists(required))) {
       result <- tryCatch({
-        month <- as.integer(format(day, "%m"))
+        month     <- as.integer(format(day, "%m"))
         lag_month <- as.integer(format(day + config$dates$vci_lag_days, "%m"))
-        sm   <- read_raster_band(required[[1]], sources$sm_band)
-        lst  <- read_raster_band(required[[2]], sources$lst_band)
-        ndvi <- read_raster_band(required[[3]], sources$ndvi_band)
+        sm        <- read_raster_band(required[[1]], sources$sm_band)
+        lst       <- read_raster_band(required[[2]], sources$lst_band)
+        ndvi      <- read_raster_band(required[[3]], sources$ndvi_band)
         sm_low    <- terra::rast(climatologies$sm[[month]]$lower)
         sm_high   <- terra::rast(climatologies$sm[[month]]$upper)
         lst_low   <- terra::rast(climatologies$lst[[month]]$lower)
@@ -427,6 +459,11 @@ compute_raster_scale <- function(
       status  <- result[["status"]]
       message <- result[["message"]]
     }
+    smadi_path <- if (file.exists(output_paths$smadi_log)) {
+      output_paths$smadi_log
+    } else {
+      ""
+    }
     inventory[[index]] <- data.frame(
       site_id            = site$site_id,
       ndvi_source        = ndvi_source,
@@ -434,7 +471,7 @@ compute_raster_scale <- function(
       fusion_variant     = sources$fusion_variant,
       date               = key,
       vci_source_date    = lag_key,
-      smadi_path         = if (file.exists(output_paths$smadi_log)) output_paths$smadi_log else "",
+      smadi_path         = smadi_path,
       status             = status,
       message            = message,
       processing_version = smadi_processing_version(ndvi_source),
@@ -476,6 +513,7 @@ compute_raster_scale <- function(
   invisible(inventory_df)
 }
 
+# Quantile of the finite values, or NA when there are none.
 finite_quantile <- function(x, probability) {
   x <- x[is.finite(x)]
   if (length(x) == 0) {
@@ -484,6 +522,7 @@ finite_quantile <- function(x, probability) {
   as.numeric(stats::quantile(x, probability, na.rm = TRUE, names = FALSE))
 }
 
+# Read the value at one point from the raster of each date.
 extract_raster_series <- function(file_map, dates, longitude, latitude) {
   values <- rep(NA_real_, length(dates))
   for (index in seq_along(dates)) {
@@ -499,30 +538,33 @@ extract_raster_series <- function(file_map, dates, longitude, latitude) {
   values
 }
 
+# List the gap-filled fused NDVI rasters, which supply the vegetation term at the tower.
 tower_ndvi_files <- function(config, site_id, ndvi_source) {
   list.files(
     file.path(
       config$paths$scratch_root, "fused_gapfilled", "ndvi",
       ndvi_source, site_id
     ),
-    pattern = "_0p001\\.tif$",
-    recursive = TRUE,
+    pattern    = "_0p001\\.tif$",
+    recursive  = TRUE,
     full.names = TRUE
   )
 }
 
+# Calculate the index at the flux footprint from tower soil moisture, tower LST, and the fused
+# NDVI of the tower pixel.
 compute_tower_scale <- function(config, site, ndvi_source) {
   tower_path <- file.path(
     config$paths$scratch_root, "prepared", "fluxnet",
     sprintf("%s_tower_daily.csv", site$site_id)
   )
-  tower <- utils::read.csv(tower_path, stringsAsFactors = FALSE)
+  tower      <- utils::read.csv(tower_path, stringsAsFactors = FALSE)
   tower$date <- as.Date(tower$date)
   keep <- tower$date >= as.Date(config$dates$analysis_start) &
     tower$date <= as.Date(config$dates$analysis_end)
-  tower <- tower[keep, , drop = FALSE]
+  tower      <- tower[keep, , drop = FALSE]
   ndvi_files <- tower_ndvi_files(config, site$site_id, ndvi_source)
-  ndvi_map <- named_file_map(ndvi_files)
+  ndvi_map   <- named_file_map(ndvi_files)
   extraction_dates <- sort(unique(c(
     tower$date,
     tower$date + config$dates$vci_lag_days
@@ -530,8 +572,8 @@ compute_tower_scale <- function(config, site, ndvi_source) {
   ndvi_values <- extract_raster_series(
     ndvi_map,
     extraction_dates,
-    site$location_long,
-    site$location_lat
+    site$lon,
+    site$lat
   )
   names(ndvi_values) <- as.character(extraction_dates)
   tower$ndvi <- ndvi_values[as.character(tower$date)]
@@ -539,21 +581,21 @@ compute_tower_scale <- function(config, site, ndvi_source) {
     as.character(tower$date + config$dates$vci_lag_days)
   ]
   tower$ndvi_spatial_source <- "fused_gapfilled_100m_tower_pixel"
-  tower$month <- as.integer(format(tower$date, "%m"))
+  tower$month               <- as.integer(format(tower$date, "%m"))
   tower$lag_month <- as.integer(format(
     tower$date + config$dates$vci_lag_days,
     "%m"
   ))
-  tower$rsmci <- NA_real_
-  tower$rtci <- NA_real_
+  tower$rsmci      <- NA_real_
+  tower$rtci       <- NA_real_
   tower$vci_lagged <- NA_real_
   for (month in seq_len(12)) {
-    selected <- tower$month == month
+    selected     <- tower$month == month
     lag_selected <- tower$lag_month == month
-    sm_low   <- finite_quantile(tower$tower_sm[selected], config$indices$lower_quantile)
-    sm_high  <- finite_quantile(tower$tower_sm[selected], config$indices$upper_quantile)
-    lst_low  <- finite_quantile(tower$tower_lst[selected], config$indices$lower_quantile)
-    lst_high <- finite_quantile(tower$tower_lst[selected], config$indices$upper_quantile)
+    sm_low       <- finite_quantile(tower$tower_sm[selected], config$indices$lower_quantile)
+    sm_high      <- finite_quantile(tower$tower_sm[selected], config$indices$upper_quantile)
+    lst_low      <- finite_quantile(tower$tower_lst[selected], config$indices$lower_quantile)
+    lst_high     <- finite_quantile(tower$tower_lst[selected], config$indices$upper_quantile)
     ndvi_low <- finite_quantile(ndvi_values[
       as.integer(format(extraction_dates, "%m")) == month
     ], config$indices$lower_quantile)
@@ -598,13 +640,14 @@ compute_tower_scale <- function(config, site, ndvi_source) {
   invisible(tower)
 }
 
+# Read the options and run the requested scales for one site.
 run_smadi <- function(arguments = commandArgs(trailingOnly = TRUE)) {
   args <- parse_cli_args(
     arguments,
     defaults = list(
       ndvi_source = "modis",
-      scale = "all",
-      overwrite = FALSE
+      scale       = "all",
+      overwrite   = FALSE
     )
   )
   if (is.null(args$site_id)) {
@@ -619,8 +662,8 @@ run_smadi <- function(arguments = commandArgs(trailingOnly = TRUE)) {
   if (!requireNamespace("terra", quietly = TRUE)) {
     stop("The terra package is required.")
   }
-  config <- read_workflow_config(file.path(global_root, "workflow_config.yaml"))
-  sites  <- read_sites(config$paths$source_site_csv)
+  config <- read_workflow_config(file.path(workflow_root, "workflow_config.yaml"))
+  sites  <- read_sites(config$paths$site_table)
   site   <- site_row(sites, args$site_id)
   requested <- if (args$scale == "all") {
     c("moderate", "highres", "tower")

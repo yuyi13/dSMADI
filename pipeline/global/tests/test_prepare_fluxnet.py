@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Script: test_prepare_fluxnet.py
-Objective: Verify tower LST, soil-moisture, LE, and local-solar calculations.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the tower LST, soil moisture, latent heat, and solar-time calculations.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
+Last updated: 2026-12-25
 Inputs: Synthetic FLUXNET records.
-Outputs: Pytest assertions.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_prepare_fluxnet.py
-Dependencies: pytest
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/global/tests/test_prepare_fluxnet.py
+Dependencies: pytest and the packages of step 2.3
 """
 
 from datetime import datetime, timezone
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def load_module():
     spec = importlib.util.spec_from_file_location(
         "prepare_fluxnet",
-        ROOT / "04_prepare_fluxnet.py",
+        ROOT / "step2.3_prepare_tower_data.py",
     )
     module = importlib.util.module_from_spec(spec)
     sys.modules["prepare_fluxnet"] = module

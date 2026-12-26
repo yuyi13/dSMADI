@@ -1,15 +1,19 @@
 #!/usr/bin/env Rscript
 # Script: test_smadi.R
-# Objective: Verify SMADI formulas, explicit raster-band climatologies, corrected source selection, grid validation, VCI lag matching, and the default fusion variant.
-# Author: Yi Yu, OpenAI Codex
+# Objective: Check the index formulas, the monthly bounds, the 14-day lag, the grid check, and the default fusion variant.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-06-20
-# Last updated: 2026-08-25
-# Inputs: Pure functions from 08_compute_smadi.R.
-# Outputs: Stopifnot-based R test status.
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_smadi.R
+# Last updated: 2026-12-25
+# Inputs: Functions of step5.1_calculate_smadi.R, workflow_config.yaml, and synthetic values.
+# Outputs: The line "test_smadi.R passed", or an error.
+# Usage: Rscript pipeline/global/tests/test_smadi.R
 # Dependencies: R package terra
 
-source("/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/08_compute_smadi.R")
+# Folder of the workflow. R writes a space in the path of the script as ~+~.
+test_file     <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+test_file     <- gsub("~+~", " ", test_file, fixed = TRUE)
+workflow_root <- dirname(dirname(normalizePath(test_file)))
+source(file.path(workflow_root, "step5.1_calculate_smadi.R"))
 
 stopifnot(identical(
   smadi_processing_version("modis"),
@@ -21,7 +25,7 @@ stopifnot(identical(
 ))
 
 config_lines <- readLines(
-  "/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/workflow_config.yaml",
+  file.path(workflow_root, "workflow_config.yaml"),
   warn = FALSE
 )
 stopifnot(any(
@@ -66,10 +70,10 @@ if (requireNamespace("terra", quietly = TRUE)) {
   )
   test_site <- data.frame(
     site_id = "test",
-    bbox_min_lon = 0,
-    bbox_max_lon = 1,
-    bbox_min_lat = 0,
-    bbox_max_lat = 1
+    min_lon = 0,
+    max_lon = 1,
+    min_lat = 0,
+    max_lat = 1
   )
   stopifnot(isTRUE(validate_raster_grid(raster, test_site, 0.5)))
   clamped <- clamp_ci(raster)

@@ -2,13 +2,13 @@
 """
 Script: fusion_common.py
 Objective: Provide shared SG gap-filling, raster-series, pairing, caching, provenance, and fusion helpers.
-Author: Yi Yu, OpenAI Codex
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-22
-Last updated: 2026-08-25
-Inputs: Workflow YAML, temporal raster records, masks, model manifests, and local ubESTARFM source.
+Last updated: 2026-12-25
+Inputs: workflow_config.yaml, the paths file, temporal raster records, masks, model manifests, and a local ubESTARFM checkout.
 Outputs: Validated fusion configuration, temporal products, cache metadata, and fused raster helpers.
-Usage: Import from 06_gapfill_fusion_inputs.py and 07_fuse.py.
-Dependencies: numpy, numba, rasterio, pyyaml
+Usage: Imported by step3.1_fill_temporal_gaps.py, step4.1_fuse_lst_ndvi.py, and step7.1_audit_outputs.py.
+Dependencies: numpy, numba, rasterio, global_common
 """
 
 from __future__ import annotations
@@ -29,21 +29,15 @@ import numba
 import numpy as np
 import rasterio
 from rasterio.windows import Window
-import yaml
 
-from global_common import landsat_wrs_from_scene_id
+from global_common import landsat_wrs_from_scene_id, load_config, step_path
 
 
 def load_fusion_config(path: Path) -> dict:
     """Read and validate the fusion-specific workflow configuration."""
-    with path.open(encoding="utf-8") as handle:
-        config = yaml.safe_load(handle)
-    if not isinstance(config, dict):
-        raise ValueError("Workflow configuration must be a mapping.")
+    config = load_config(path)
     if not isinstance(config.get("fusion"), dict):
         raise ValueError("Workflow configuration lacks fusion settings.")
-    if not isinstance(config.get("paths"), dict):
-        raise ValueError("Workflow configuration lacks paths.")
     fusion = dict(config["fusion"])
     fusion["paths"] = dict(config["paths"])
     required_positive = (
@@ -131,8 +125,8 @@ def load_fusion_config(path: Path) -> dict:
 
 
 def add_ubestarfm_to_path(config: dict) -> Path:
-    """Put the reviewed local Python package source first on sys.path."""
-    source = Path(config["paths"]["ubestarfm_python_src"]).resolve()
+    """Put the Python source of the ubESTARFM clone first on sys.path."""
+    source = step_path(config, "ubestarfm_repo").resolve() / "python" / "src"
     if not source.is_dir():
         raise FileNotFoundError(
             f"ubESTARFM Python source is missing: {source}"
@@ -146,7 +140,7 @@ def ubestarfm_identity(config: dict) -> dict[str, str]:
     """Return the runtime package version and exact local repository commit."""
     add_ubestarfm_to_path(config)
     module = importlib.import_module("ubestarfm")
-    repo = Path(config["paths"]["ubestarfm_repo"]).resolve()
+    repo = step_path(config, "ubestarfm_repo").resolve()
     commit = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"],
         check=True,

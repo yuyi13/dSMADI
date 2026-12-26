@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Script: 03_audit_raw.py
-Objective: Consolidate and validate GEE and FLUXNET raw-data inventories.
-Author: Yi Yu, OpenAI Codex
+Script: step2.1_audit_raw_data.py
+Objective: Join the inventories of all downloads and check them for failures, duplicates, missing files, and missing dates.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Raw product inventory CSV files under the configured scratch root.
-Outputs: Consolidated raw inventory and summary CSV files.
-Usage: python /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/03_audit_raw.py --stage pilot
-Dependencies: Python standard library, pyyaml
+Last updated: 2026-12-25
+Inputs: Inventories and files of steps 1.2 and 1.3 below <scratch_root>, and of the FLUXNET archives (pipeline/fluxnet).
+Outputs: <scratch_root>/inventory/raw_inventory.csv and raw_summary.csv, with the site ID at the end for one site; exit status 1 when a check fails.
+Usage: python pipeline/global/step2.1_audit_raw_data.py [--site-id US-Mo3] [--products modis_lst modis_ndvi smap ...] [--partial]
+Dependencies: numpy, pyyaml, rasterio
 """
 
 from __future__ import annotations
@@ -20,10 +20,12 @@ from datetime import date, timedelta
 from pathlib import Path
 import sys
 
-from global_common import atomic_write_csv, load_config
-
-
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "functions"))
+
+from global_common import atomic_write_csv, load_config, select_sites  # noqa: E402
+
+
 CONFIG_PATH = ROOT / "workflow_config.yaml"
 VALID_VERSION = "global_v1"
 PATH_FIELDS = (
@@ -130,7 +132,7 @@ def audit_fluxnet_sites(
     rows: list[dict],
     required_sites: list[str],
 ) -> list[str]:
-    """Require exactly one valid archive row for each site."""
+    """Require exactly one valid archive with the variables of the tower index for each site."""
     valid_sites = Counter(
         row["site_id"]
         for row in rows
@@ -145,6 +147,13 @@ def audit_fluxnet_sites(
             errors.append(f"missing_fluxnet:{site_id}")
         elif valid_sites[site_id] > 1:
             errors.append(f"duplicate_fluxnet:{site_id}")
+    errors.extend(
+        f"fluxnet_lacks:{row['site_id']}:{row['missing_for_index']}"
+        for row in rows
+        if row.get("product") == "fluxnet"
+        and row["site_id"] in required_sites
+        and row.get("missing_for_index")
+    )
     return errors
 
 
@@ -209,21 +218,27 @@ def audit_full_coverage(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=("pilot", "full"), required=True)
+    parser.add_argument("--site-id", help="one site; without it all sites of the table")
     parser.add_argument(
         "--products",
         nargs="+",
-        default=[
+        choices=(
             "modis_lst",
             "modis_ndvi",
             "viirs_ndvi",
             "smap",
-            "era5_netrad",
             "landsat",
+            "era5_netrad",
             "fluxnet",
-        ],
+        ),
+        default=["modis_lst", "modis_ndvi", "smap"],
+        help="downloads to check; the default is the input of the 5 km index",
     )
-    parser.add_argument("--site-id")
+    parser.add_argument(
+        "--partial",
+        action="store_true",
+        help="check the downloads that exist without asking for every day of the period",
+    )
     return parser.parse_args()
 
 
@@ -231,12 +246,10 @@ def main() -> int:
     args = parse_args()
     config = load_config(CONFIG_PATH)
     scratch_root = Path(config["paths"]["scratch_root"])
-    rows = read_inventories(
-        [
-            scratch_root / "raw",
-            scratch_root / "inventory" / "raw",
-        ]
-    )
+    roots = [scratch_root / "raw", scratch_root / "inventory" / "raw"]
+    if "fluxnet" in args.products:
+        roots.append(Path(config["paths"]["fluxnet_root"]))
+    rows = read_inventories(roots)
     rows = [
         row
         for row in rows
@@ -245,34 +258,30 @@ def main() -> int:
     ]
     rows, overlap_errors = deduplicate_inventory_rows(rows)
     errors = [*overlap_errors, *audit_rows(rows)]
-    required_sites = (
-        [args.site_id]
-        if args.site_id
-        else list(config["fluxnet"]["site_ids"])
-    )
-    if "fluxnet" in args.products:
-        errors.extend(audit_fluxnet_sites(rows, required_sites))
-    if args.stage == "full":
-        errors.extend(
-            audit_full_coverage(
-                rows,
-                args.products,
-                required_sites,
-                date.fromisoformat(
-                    str(config["dates"]["download_start"])
-                ),
-                date.fromisoformat(
-                    str(config["dates"]["download_end"])
-                ),
-            )
-        )
+
+    # Net radiation and FLUXNET archives belong to the sites with a tower.
+    tower_products = {"era5_netrad", "fluxnet"}
+    required = {}
+    for needs in (None, "utc_offset_hours"):
+        products = [name for name in args.products if (name in tower_products) == bool(needs)]
+        if products:
+            sites = select_sites(config, args.site_id, needs)
+            required |= dict.fromkeys(products, [site.site_id for site in sites])
+    if "fluxnet" in required:
+        errors.extend(audit_fluxnet_sites(rows, required["fluxnet"]))
+    if not args.partial:
+        start = date.fromisoformat(str(config["dates"]["download_start"]))
+        end = date.fromisoformat(str(config["dates"]["download_end"]))
+        for product, site_ids in required.items():
+            errors.extend(audit_full_coverage(rows, [product], site_ids, start, end))
 
     inventory_root = scratch_root / "inventory"
+    suffix = "" if args.site_id is None else f"_{args.site_id}"
     fieldnames = sorted({key for row in rows for key in row})
     if fieldnames:
         atomic_write_csv(
             rows,
-            inventory_root / "raw_inventory.csv",
+            inventory_root / f"raw_inventory{suffix}.csv",
             fieldnames,
         )
     summary = [
@@ -284,7 +293,7 @@ def main() -> int:
     summary.append({"category": "inventory_rows", "count": len(rows)})
     atomic_write_csv(
         summary,
-        inventory_root / "raw_summary.csv",
+        inventory_root / f"raw_summary{suffix}.csv",
         ["category", "count"],
     )
     for error in errors:
@@ -294,4 +303,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(2)
