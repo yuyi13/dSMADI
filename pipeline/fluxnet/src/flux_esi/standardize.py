@@ -1,12 +1,12 @@
 """
 Script: standardize.py
-Objective: Add climatological z-score anomalies to tower ET/PET stress metrics.
-Author: Yi Yu, OpenAI Codex
+Objective: Add standardised anomalies of ESI relative to the climatology of the day of year.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
 Last updated: 2026-08-25
-Inputs: Windowed ET/PET DataFrames with date and site columns.
-Outputs: DataFrames with ESI z-scores and climatology sample counts.
-Usage: Import add_standardized_anomalies from flux_esi.pipeline.
+Inputs: Windowed tables with date and site columns.
+Outputs: The same tables with z-scores and the sample size of each climatology.
+Usage: Import add_standardized_anomalies.
 Dependencies: numpy, pandas
 """
 

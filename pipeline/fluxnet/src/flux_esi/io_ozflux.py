@@ -1,12 +1,12 @@
 """
 Script: io_ozflux.py
-Objective: Read local OzFlux L3 NetCDF files into the standardized tower flux schema.
-Author: Yi Yu, OpenAI Codex
+Objective: Read OzFlux Level 3 files into the common format of tower records.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
 Last updated: 2026-08-25
-Inputs: OzFlux L3 NetCDF paths and site metadata.
-Outputs: Standardized sub-daily flux DataFrames for ET/PET aggregation.
-Usage: Import read_ozflux_site from flux_esi.pipeline.
+Inputs: OzFlux Level 3 NetCDF files and the table of the Australian sites.
+Outputs: Sub-daily tower records for the aggregation.
+Usage: Import read_ozflux_site.
 Dependencies: numpy, pandas, xarray
 """
 

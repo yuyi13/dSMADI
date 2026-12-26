@@ -1,12 +1,12 @@
 """
 Script: aggregate.py
-Objective: Aggregate sub-daily tower flux records into daily and rolling ET/PET stress metrics.
-Author: Yi Yu, OpenAI Codex
+Objective: Aggregate sub-daily tower records to daily and rolling actual ET (AET), PET and their ratio.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
 Last updated: 2026-08-25
-Inputs: Standardized half-hourly or hourly tower flux DataFrames.
-Outputs: Daily and rolling-window AET, PET, ET/PET, evaporative fraction, and EBC variants.
-Usage: Import aggregate_daily and aggregate_windows from pipeline code.
+Inputs: Half-hourly or hourly tower records in the common format of the reader modules.
+Outputs: Daily and rolling AET, PET, AET/PET, evaporative fraction and energy-balance-corrected variants.
+Usage: Import aggregate_daily and aggregate_windows.
 Dependencies: numpy, pandas
 """
 

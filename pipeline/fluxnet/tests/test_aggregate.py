@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """
 Script: test_aggregate.py
-Objective: Validate Australian dSMADI workflow behaviour covered by test_aggregate.py.
-Author: Yi Yu
+Objective: Check the daily and rolling aggregation of tower records with synthetic values.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
 Last updated: 2026-08-25
-Inputs: Workflow functions and synthetic or external test fixtures.
-Outputs: Test assertions and process exit status.
-Usage: pytest -q 2_experimental_scripts/au/flux_esi_pipeline/tests/test_aggregate.py
-Dependencies: Python packages and external tools documented in the script body.
+Inputs: Synthetic values.
+Outputs: Test results.
+Usage: python -m pytest pipeline/fluxnet/tests/test_aggregate.py
+Dependencies: numpy, pandas, pytest
 """
-
-# Unit tests for daily and rolling tower ET/PET aggregation.
 
 from __future__ import annotations
 

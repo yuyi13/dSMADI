@@ -1,12 +1,12 @@
 """
 Script: pipeline.py
-Objective: Orchestrate tower ET/PET processing for OzFlux and scratch FLUXNET archives.
-Author: Yi Yu, OpenAI Codex
+Objective: Run all steps from the tower archives to the result tables.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
-Last updated: 2026-08-25
-Inputs: Workflow YAML, OzFlux L3 archive, FLUXNET zips, and existing dSMADI extracts.
-Outputs: Daily, rolling-window, matched, correlation, and audit CSV files.
-Usage: Import run_pipeline from scripts/run_flux_esi_pipeline.py.
+Last updated: 2026-12-25
+Inputs: YAML settings, FLUXNET archives, and optionally OzFlux files and the extracted (d)SMADI series.
+Outputs: Daily, rolling and audit tables, and matched and correlation tables with (d)SMADI (CSV).
+Usage: Import run_pipeline from step2.1_calculate_tower_esi.py.
 Dependencies: numpy, pandas, pyyaml
 """
 
@@ -20,9 +20,8 @@ import pandas as pd
 import yaml
 
 from flux_esi.aggregate import aggregate_daily, aggregate_windows
-from flux_esi.archives import discover_fluxnet_zips, discover_ozflux_l3
+from flux_esi.archives import discover_fluxnet_archives, discover_ozflux_l3, fluxnet_sites
 from flux_esi.io_fluxnet import read_fluxnet_site
-from flux_esi.io_ozflux import read_ozflux_site
 from flux_esi.matching import (
     join_dsmadi,
     load_ci_extracts,
@@ -32,35 +31,35 @@ from flux_esi.matching import (
 from flux_esi.standardize import add_standardized_anomalies
 
 
+# Folder of the workflow, the start of relative paths in the settings.
+WORKFLOW_ROOT = Path(__file__).resolve().parents[2]
+PATH_SETTINGS = (
+    (None, "archive_root"),
+    (None, "output_dir"),
+    ("ozflux", "l3_dir"),
+    ("ozflux", "sites_csv"),
+    ("dsmadi", "extracted_dir"),
+    ("dsmadi", "ci_dir"),
+)
+
+
 def load_config(path: str | Path) -> dict[str, Any]:
-    """Load a non-empty YAML configuration file."""
+    """Load the YAML settings and make their paths independent of the working folder."""
     with Path(path).open(encoding="utf-8") as handle:
         config = yaml.safe_load(handle)
     if not isinstance(config, dict):
         raise ValueError(f"Invalid configuration: {path}")
+    for section, name in PATH_SETTINGS:
+        entries = config if section is None else config.get(section)
+        if entries and name in entries:
+            entries[name] = str(WORKFLOW_ROOT / Path(entries[name]).expanduser())
     return config
-
-
-def _split_sites(values: list[str] | None) -> set[str] | None:
-    if not values:
-        return None
-    selected: set[str] = set()
-    for value in values:
-        selected.update(part.strip() for part in value.split(",") if part.strip())
-    return selected
 
 
 def _filter_ozflux_sites(sites: pd.DataFrame, selected: set[str] | None) -> pd.DataFrame:
     if selected is None:
         return sites
     mask = sites["sitename"].isin(selected) | sites["siteid"].isin(selected)
-    return sites.loc[mask].reset_index(drop=True)
-
-
-def _filter_fluxnet_sites(sites: pd.DataFrame, selected: set[str] | None) -> pd.DataFrame:
-    if selected is None:
-        return sites
-    mask = sites["site_id"].isin(selected) | sites["site_name"].isin(selected)
     return sites.loc[mask].reset_index(drop=True)
 
 
@@ -95,9 +94,14 @@ def _site_audit_from_daily(daily: pd.DataFrame) -> pd.DataFrame:
 
 
 def _process_ozflux(config: dict[str, Any], selected_sites: set[str] | None) -> tuple[list[pd.DataFrame], list[dict]]:
+    # Only OzFlux files need xarray and netCDF4.
+    from flux_esi.io_ozflux import read_ozflux_site
+
     frames: list[pd.DataFrame] = []
     audit: list[dict] = []
-    oz_config = config["ozflux"]
+    oz_config = config.get("ozflux")
+    if not oz_config:
+        raise ValueError("Enter the section ozflux in config/settings.yaml to read OzFlux files.")
     sites = pd.read_csv(oz_config["sites_csv"])
     sites = _filter_ozflux_sites(sites, selected_sites)
     discovered = discover_ozflux_l3(
@@ -131,13 +135,12 @@ def _process_ozflux(config: dict[str, Any], selected_sites: set[str] | None) -> 
 def _process_fluxnet(config: dict[str, Any], selected_sites: set[str] | None) -> tuple[list[pd.DataFrame], list[dict]]:
     frames: list[pd.DataFrame] = []
     audit: list[dict] = []
-    flux_config = config["fluxnet"]
-    sites = pd.read_csv(flux_config["sites_csv"])
-    sites = _filter_fluxnet_sites(sites, selected_sites)
-    discovered = discover_fluxnet_zips(flux_config["zip_dir"], sites)
-    for _, site in sites.iterrows():
+    archive_root = Path(config["archive_root"])
+    archives = discover_fluxnet_archives(archive_root)
+    site_ids = sorted(archives if selected_sites is None else selected_sites)
+    for _, site in fluxnet_sites(archive_root, site_ids).iterrows():
         site_id = str(site["site_id"])
-        path = discovered.get(site_id)
+        path = archives.get(site_id)
         if path is None:
             audit.append({"source": "fluxnet", "site_id": site_id, "status": "missing_archive"})
             continue
@@ -160,30 +163,43 @@ def _process_fluxnet(config: dict[str, Any], selected_sites: set[str] | None) ->
 
 def run_pipeline(
     config_path: str | Path,
-    sources: str = "all",
+    network: str = "fluxnet",
     selected_site_values: list[str] | None = None,
+    archive_root: str | Path | None = None,
     output_dir: str | Path | None = None,
 ) -> dict[str, Path]:
-    """Run the local tower ET/PET workflow and return output paths."""
+    """Calculate AET, PET, and ESI at the towers and return the paths of the tables."""
     config = load_config(config_path)
-    selected_sites = _split_sites(selected_site_values)
-    run_sources = {"ozflux", "fluxnet"} if sources == "all" else {sources}
+    if archive_root is not None:
+        config["archive_root"] = str(archive_root)
+    selected_sites = set(selected_site_values) if selected_site_values else None
+    networks = {"ozflux", "fluxnet"} if network == "all" else {network}
     out_dir = Path(output_dir or config["output_dir"])
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     subdaily_frames: list[pd.DataFrame] = []
     read_audit: list[dict] = []
-    if "ozflux" in run_sources:
+    if "ozflux" in networks:
         frames, audit = _process_ozflux(config, selected_sites)
         subdaily_frames.extend(frames)
         read_audit.extend(audit)
-    if "fluxnet" in run_sources:
+    if "fluxnet" in networks:
         frames, audit = _process_fluxnet(config, selected_sites)
         subdaily_frames.extend(frames)
         read_audit.extend(audit)
 
-    if not subdaily_frames:
-        raise RuntimeError("No tower input archives were read.")
+    read_sites = {
+        str(row[name])
+        for row in read_audit
+        if row["status"] == "read"
+        for name in ("site_id", "site_name")
+    }
+    if not read_sites or (selected_sites and not selected_sites <= read_sites):
+        missing = ", ".join(sorted((selected_sites or set()) - read_sites)) or "any tower"
+        raise FileNotFoundError(
+            f"No archive of {missing}. Step 1.1 downloads FLUXNET archives to "
+            f"{config['archive_root']}."
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     subdaily = pd.concat(subdaily_frames, ignore_index=True)
     daily = aggregate_daily(
@@ -203,7 +219,8 @@ def run_pipeline(
 
     matched = pd.DataFrame()
     correlations = pd.DataFrame()
-    if "dsmadi" in config and "ozflux" in run_sources:
+    compare = bool(config.get("dsmadi")) and "ozflux" in networks
+    if compare:
         ozflux_window = windows.loc[windows["source"] == "ozflux_l3"].copy()
         site_names = sorted(ozflux_window["site_name"].dropna().unique().tolist())
         dsmadi_tables = load_dsmadi_extracts(config["dsmadi"]["extracted_dir"], site_names)
@@ -225,29 +242,20 @@ def run_pipeline(
             min_pairs=int(config["dsmadi"].get("min_correlation_pairs", 20)),
         )
 
-    daily_path = out_dir / "tower_daily_flux_esi.csv"
-    window_path = out_dir / "tower_window_flux_esi.csv"
-    matched_path = out_dir / "tower_dsmadi_match.csv"
-    correlation_path = out_dir / "tower_dsmadi_correlations.csv"
-    audit_path = out_dir / "site_audit.csv"
-    read_audit_path = out_dir / "archive_read_audit.csv"
-
-    site_audit = _site_audit_from_daily(daily)
-    _write_csv(daily, daily_path)
-    _write_csv(windows, window_path)
-    _write_csv(matched, matched_path)
-    _write_csv(correlations, correlation_path)
-    _write_csv(site_audit, audit_path)
-    _write_csv(pd.DataFrame.from_records(read_audit), read_audit_path)
-
-    return {
-        "daily": daily_path,
-        "windows": window_path,
-        "matched": matched_path,
-        "correlations": correlation_path,
-        "site_audit": audit_path,
-        "read_audit": read_audit_path,
+    tables = {
+        "daily": (daily, "tower_daily_flux_esi.csv"),
+        "windows": (windows, "tower_window_flux_esi.csv"),
+        "site_audit": (_site_audit_from_daily(daily), "site_audit.csv"),
+        "read_audit": (pd.DataFrame.from_records(read_audit), "archive_read_audit.csv"),
     }
+    if compare:
+        tables["matched"] = (matched, "tower_dsmadi_match.csv")
+        tables["correlations"] = (correlations, "tower_dsmadi_correlations.csv")
+    paths = {}
+    for name, (frame, file_name) in tables.items():
+        paths[name] = out_dir / file_name
+        _write_csv(frame, paths[name])
+    return paths
 
 
 def summarize_outputs(paths: dict[str, Path]) -> pd.DataFrame:

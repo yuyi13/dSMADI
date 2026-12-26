@@ -1,12 +1,12 @@
 """
 Script: io_fluxnet.py
-Objective: Read scratch FLUXNET FLUXMET_HH zip files into the standardized tower flux schema.
-Author: Yi Yu, OpenAI Codex
+Objective: Read half-hourly or hourly FLUXNET tables into the common format of tower records.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
-Last updated: 2026-08-25
-Inputs: FLUXNET zip files downloaded under scratch and normalized global site metadata.
-Outputs: Standardized sub-daily flux DataFrames for ET/PET aggregation.
-Usage: Import read_fluxnet_site from flux_esi.pipeline.
+Last updated: 2026-12-25
+Inputs: FLUXNET ZIP files with a FLUXMET_HH or FLUXMET_HR table, and the name and coordinates of the site.
+Outputs: Sub-daily tower records for the aggregation.
+Usage: Import read_fluxnet_site.
 Dependencies: numpy, pandas
 """
 
@@ -18,25 +18,17 @@ from zipfile import ZipFile
 import numpy as np
 import pandas as pd
 
-
-def _select_fluxmet_hh_member(path: Path) -> str:
-    with ZipFile(path) as archive:
-        matches = [
-            name for name in archive.namelist()
-            if "FLUXMET_HH" in name and name.endswith(".csv")
-        ]
-    if not matches:
-        raise FileNotFoundError(f"No FLUXMET_HH CSV found in {path}")
-    return matches[0]
+from flux_esi.archives import sub_daily_member
 
 
 def _read_fluxnet_csv(path: Path) -> pd.DataFrame:
-    member = _select_fluxmet_hh_member(path)
     with ZipFile(path) as archive:
+        member = sub_daily_member(archive.namelist())
+        if member is None:
+            raise FileNotFoundError(f"No FLUXMET_HH or FLUXMET_HR table in {path}")
         with archive.open(member) as handle:
             frame = pd.read_csv(handle)
-    frame = frame.replace(-9999, np.nan)
-    return frame
+    return frame.replace(-9999, np.nan)
 
 
 def _apply_qc(frame: pd.DataFrame, values: pd.Series, qc: str | None) -> pd.Series:
@@ -88,7 +80,7 @@ def _vpd_hpa_to_kpa(values: pd.Series) -> pd.Series:
 
 
 def read_fluxnet_site(path: Path, site: pd.Series) -> pd.DataFrame:
-    """Read one FLUXNET FLUXMET_HH zip and standardize variables."""
+    """Read the sub-daily table of one FLUXNET archive and standardize its variables."""
     raw = _read_fluxnet_csv(path)
     frame = pd.DataFrame()
     frame["timestamp"] = pd.to_datetime(raw["TIMESTAMP_START"].astype(str), format="%Y%m%d%H%M")

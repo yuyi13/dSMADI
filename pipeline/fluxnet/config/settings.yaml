@@ -1,27 +1,36 @@
-output_dir: /scratch/os22/yy4778/agri_drought/flux_esi_pipeline/outputs
+# Settings of the FLUXNET workflow. They are those of the paper and need no change to run.
+#
+# Relative paths start from the folder pipeline/fluxnet.
 
-ozflux:
-  l3_dir: /g/data/yx97/FLUXNET/OzFlux/L3
-  sites_csv: /g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv
-  include_deprecated: false
-
-fluxnet:
-  zip_dir: /scratch/os22/yy4778/agri_drought/global/raw/fluxnet/downloads
-  sites_csv: /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/config/sites_normalized.csv
+# Folder of the archives of step 1.1, and folder for the result tables.
+archive_root: outputs/archives
+output_dir: outputs/tower_esi
 
 quality:
+  # Smallest share of valid records in a day, and of valid days in a window.
   min_daily_valid_fraction: 0.8
   min_window_valid_fraction: 0.8
 
 windows:
+  # Lengths of the trailing windows in days.
   days: [1, 7, 14, 30]
 
 standardization:
   min_years: 5
   doy_window_days: 31
 
-dsmadi:
-  extracted_dir: /g/data/ym05/agri_drought/4_smadi_extracted/in_situ/extracted
-  ci_dir: /g/data/ym05/agri_drought/4_smadi_extracted/in_situ/ci
-  ci_lag_days: 14
-  min_correlation_pairs: 20
+# Optional: OzFlux Level 3 files, which the paper used for its 12 towers in Australia. Remove
+# the comment signs, enter the folder, and run step 2.1 with --network ozflux. The files are
+# named <site>_L3.nc or <site>_<year>_L3.nc.
+# ozflux:
+#   l3_dir: /path/to/ozflux/L3
+#   sites_csv: ../../ancillary/study_sites.csv
+#   include_deprecated: false
+
+# Optional: comparison of the OzFlux towers with SMADI and dSMADI. The tables
+# <site>_extracted_data.csv and <site>_ci_in_situ.csv come from stage 1 of scripts/analysis.
+# dsmadi:
+#   extracted_dir: /path/to/in_situ/extracted
+#   ci_dir: /path/to/in_situ/ci
+#   ci_lag_days: 14
+#   min_correlation_pairs: 20

@@ -1,12 +1,12 @@
 """
 Script: physics.py
-Objective: Implement LE-to-ET and FAO-56 PET equations for tower flux validation.
-Author: Yi Yu, OpenAI Codex
+Objective: Convert latent heat flux to water depth and calculate FAO-56 Penman-Monteith reference ET.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
 Last updated: 2026-08-25
-Inputs: Latent heat flux, air temperature, radiation, VPD, pressure, and wind speed arrays.
-Outputs: ET, PET, radiation conversions, and supporting meteorological terms.
-Usage: Import from flux_esi.aggregate and flux_esi.io_ozflux.
+Inputs: Tower fluxes and meteorology in SI units.
+Outputs: ET and PET in mm.
+Usage: Import from flux_esi.aggregate.
 Dependencies: numpy
 """
 

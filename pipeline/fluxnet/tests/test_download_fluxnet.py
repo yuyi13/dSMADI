@@ -1,219 +1,162 @@
 #!/usr/bin/env python3
 """
 Script: test_download_fluxnet.py
-Objective: Verify FLUXNET archive validation and raw-inventory audit rules.
-Author: Yi Yu, OpenAI Codex
+Objective: Check the choice of FLUXNET products and the checks of the archives without a download.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-06-20
-Last updated: 2026-08-25
-Inputs: Synthetic FLUXNET ZIP archives and inventory rows.
-Outputs: Pytest assertions.
-Usage: pytest -q /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/global_transferability/tests/test_download_fluxnet.py
-Dependencies: pytest
+Last updated: 2026-12-25
+Inputs: A synthetic catalogue and synthetic archives.
+Outputs: Test results of pytest.
+Usage: python -m pytest pipeline/fluxnet/tests/test_download_fluxnet.py
+Dependencies: pytest and the packages of step 1.1
 """
 
+from __future__ import annotations
+
 import csv
-import importlib.util
-import io
-from pathlib import Path
 import sys
-import zipfile
+
+import pytest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+CATALOGUE = [
+    # site_id, first year, last year, product name
+    ("US-Mo3", 2016, 2023, "AMF_US-Mo3_FLUXNET_2016-2023_v1.3_r1.zip"),
+    ("AU-Ync", 2012, 2025, "TERN_AU-Ync_FLUXNET_2012-2025_v1.3_r1.zip"),
+    ("CH-Oe2", 2004, 2020, "EUF_CH-Oe2_FLUXNET_2004-2020_v1.2_r1.zip"),
+    ("CH-Oe2", 2004, 2024, "EUF_CH-Oe2_FLUXNET_2004-2024_v1.3_r1.zip"),
+]
 
 
-def load_script(name: str, filename: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / filename)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def make_fluxnet_zip(
-    root: Path,
-    site_id: str = "US-Mo3",
-    include_hh: bool = True,
-    header: list[str] | None = None,
-) -> Path:
-    archive = root / f"AMF_{site_id}_FLUXNET_2016-2023_v1.3_r1.zip"
-    header = header or ["TIMESTAMP_START", "TIMESTAMP_END"]
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr(
-            "DATA_POLICY_LICENSE_AND_INSTRUCTIONS.txt",
-            "CC-BY-4.0",
-        )
-        if include_hh:
-            stream = io.StringIO()
-            writer = csv.writer(stream)
-            writer.writerow(header)
-            writer.writerow(
-                ["201601010000", "201601010030"]
-                + [0] * (len(header) - 2)
-            )
-            bundle.writestr(
-                f"AMF_{site_id}_FLUXNET_FLUXMET_HH_2016-2023_"
-                "v1.3_r1.csv",
-                stream.getvalue(),
-            )
-    return archive
-
-
-def required_header() -> list[str]:
-    return [
-        "TIMESTAMP_START",
-        "TIMESTAMP_END",
-        "SWC_F_MDS_1",
-        "SWC_F_MDS_1_QC",
-        "LW_IN_F",
-        "LW_IN_F_QC",
-        "LW_OUT",
-        "LE_F_MDS",
-        "LE_F_MDS_QC",
-        "LE_CORR",
-    ]
-
-
-def test_archive_requires_half_hourly_fluxmet(tmp_path):
-    module = load_script("download_fluxnet_missing", "02_download_fluxnet.py")
-    archive = make_fluxnet_zip(tmp_path, include_hh=False)
-    valid, reason = module.validate_fluxnet_archive(
-        archive,
-        "US-Mo3",
-        2016,
-        2023,
-    )
-    assert not valid
-    assert reason == "missing_half_hourly_fluxmet"
-
-
-def test_archive_requires_sm_lw_and_le(tmp_path):
-    module = load_script("download_fluxnet_valid", "02_download_fluxnet.py")
-    archive = make_fluxnet_zip(tmp_path, header=required_header())
-    assert module.validate_fluxnet_archive(
-        archive,
-        "US-Mo3",
-        2016,
-        2023,
-    )[0]
-
-
-def test_archive_rejects_missing_required_variable(tmp_path):
-    module = load_script("download_fluxnet_invalid", "02_download_fluxnet.py")
-    header = required_header()
-    header.remove("LW_OUT")
-    archive = make_fluxnet_zip(tmp_path, header=header)
-    valid, reason = module.validate_fluxnet_archive(
-        archive,
-        "US-Mo3",
-        2016,
-        2023,
-    )
-    assert not valid
-    assert reason == "missing_variable:LW_OUT"
-
-
-def test_raw_audit_rejects_duplicate_and_failed_rows(tmp_path):
-    module = load_script("audit_raw_duplicate", "03_audit_raw.py")
-    path = tmp_path / "x.tif"
-    path.write_bytes(b"x")
-    row = {
-        "site_id": "US-Mo3",
-        "product": "modis_lst",
-        "date": "2020-01-01",
-        "status": "ok",
-        "processing_version": "global_v1",
-        "moderate_path": str(path),
-    }
-    assert module.audit_rows([row, row.copy()]) == [
-        "duplicate:modis_lst/US-Mo3/2020-01-01"
-    ]
-    failed = row | {"date": "2020-01-02", "status": "failed"}
-    assert module.audit_rows([failed]) == [
-        "failed:modis_lst/US-Mo3/2020-01-02"
-    ]
-
-
-def test_raw_audit_allows_missing_source_but_checks_files_and_versions(
-    tmp_path,
-):
-    module = load_script("audit_raw_status", "03_audit_raw.py")
-    missing_source = {
-        "site_id": "US-Mo3",
-        "product": "modis_lst",
-        "date": "2020-01-01",
-        "status": "missing_source",
-        "processing_version": "global_v1",
-    }
-    assert module.audit_rows([missing_source]) == []
-    missing_file = missing_source | {
-        "status": "ok",
-        "moderate_path": str(tmp_path / "absent.tif"),
-    }
-    assert module.audit_rows([missing_file]) == [
-        "missing_file:modis_lst/US-Mo3/2020-01-01"
-    ]
-    invalid_version = missing_source | {
-        "status": "ok",
-        "processing_version": "old",
-    }
-    assert module.audit_rows([invalid_version]) == [
-        "invalid_version:modis_lst/US-Mo3/2020-01-01"
-    ]
-
-
-def test_raw_audit_requires_one_fluxnet_archive_per_site(tmp_path):
-    module = load_script("audit_raw_fluxnet", "03_audit_raw.py")
-    archive = make_fluxnet_zip(tmp_path, header=required_header())
-    rows = [
-        {
-            "site_id": "US-Mo3",
-            "product": "fluxnet",
-            "date": "",
-            "status": "ok",
-            "processing_version": "global_v1",
-            "archive_path": str(archive),
-        }
-    ]
-    errors = module.audit_fluxnet_sites(
-        rows,
-        ["CH-Oe2", "US-Mo3", "CN-Dmn"],
-    )
-    assert errors == [
-        "missing_fluxnet:CH-Oe2",
-        "missing_fluxnet:CN-Dmn",
-    ]
-
-
-def test_raw_audit_reads_gee_inventory_directory(tmp_path):
-    module = load_script("audit_raw_inventory_paths", "03_audit_raw.py")
-    raw_root = tmp_path / "raw"
-    inventory_root = tmp_path / "inventory" / "raw"
-    inventory_root.mkdir(parents=True)
-    path = inventory_root / "modis_ndvi_US-Mo3_2023.csv"
+@pytest.fixture
+def snapshot(tmp_path):
+    path = tmp_path / "fluxnet_shuttle_snapshot_20260101T000000.csv"
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
             handle,
             fieldnames=[
-                "site_id",
-                "product",
-                "date",
-                "status",
-                "processing_version",
+                "data_hub", "site_id", "site_name", "location_lat", "location_long", "igbp",
+                "team_member_email", "first_year", "last_year", "fluxnet_product_name",
+                "product_citation", "product_id",
             ],
         )
         writer.writeheader()
-        writer.writerow(
-            {
-                "site_id": "US-Mo3",
-                "product": "modis_ndvi",
-                "date": "2023-06-01",
-                "status": "missing_source",
-                "processing_version": (
-                    "native_to_wgs84_0p005_v1_to_0p001_v1"
-                ),
-            }
+        for site_id, first_year, last_year, name in CATALOGUE:
+            writer.writerow(
+                {
+                    "data_hub": "hub",
+                    "site_id": site_id,
+                    "site_name": f"Site {site_id}",
+                    "location_lat": 1.0,
+                    "location_long": 2.0,
+                    "igbp": "CRO",
+                    "team_member_email": "team@example.org",
+                    "first_year": first_year,
+                    "last_year": last_year,
+                    "fluxnet_product_name": name,
+                    "product_citation": "Citation",
+                    "product_id": "doi",
+                }
+            )
+    return path
+
+
+def test_the_product_with_the_latest_year_is_chosen(download_step, snapshot):
+    products = download_step.select_products(snapshot, ["CH-Oe2", "AU-Ync"])
+    assert [product["product_name"] for product in products] == [
+        "EUF_CH-Oe2_FLUXNET_2004-2024_v1.3_r1.zip",
+        "TERN_AU-Ync_FLUXNET_2012-2025_v1.3_r1.zip",
+    ]
+    assert "team_member_email" not in products[0]
+
+
+def test_a_period_and_a_site_that_are_absent_are_reported(download_step, snapshot):
+    assert download_step.select_products(snapshot, ["US-Mo3"], 2016, 2023)
+    with pytest.raises(ValueError, match="US-Mo3 covers the requested years; available: 2016-2023"):
+        download_step.select_products(snapshot, ["US-Mo3"], 2015, 2023)
+    with pytest.raises(ValueError, match="no site XX-Abc"):
+        download_step.select_products(snapshot, ["XX-Abc"])
+
+
+def test_an_archive_needs_a_licence_and_a_sub_daily_table(download_step, write_archive, tmp_path):
+    columns, message = download_step.read_archive_header(write_archive(tmp_path / "good"))
+    assert message == "ok"
+    assert "LE_F_MDS" in columns
+    path = write_archive(tmp_path / "hourly", resolution="HR")
+    assert download_step.read_archive_header(path)[1] == "ok"
+    path = write_archive(tmp_path / "daily", resolution=None)
+    assert download_step.read_archive_header(path) == ([], "missing_half_hourly_fluxmet")
+    path = write_archive(tmp_path / "unlicensed", license_file=False)
+    assert download_step.read_archive_header(path) == ([], "missing_license")
+    broken = tmp_path / "broken.zip"
+    broken.write_bytes(b"not a zip file")
+    assert download_step.read_archive_header(broken) == ([], "invalid_zip")
+    assert download_step.read_archive_header(tmp_path / "none.zip") == ([], "missing_archive")
+
+
+def test_missing_variables_are_named_for_each_purpose(download_step):
+    columns = [
+        "LE_F_MDS", "LE_F_MDS_QC", "G_F_MDS", "TA_F_MDS", "VPD_F", "PA", "WS_F",
+        "SW_IN_F", "SW_OUT", "LW_IN_F", "LW_IN_F_QC", "LW_OUT", "LE_CORR", "SWC_F_MDS_1",
+    ]
+    assert download_step.missing_esi_variables(columns) == []
+    assert download_step.missing_index_variables(columns) == []
+    reduced = [name for name in columns if name not in {"LW_OUT", "G_F_MDS", "SWC_F_MDS_1"}]
+    assert download_step.missing_esi_variables(reduced) == ["G_F_MDS", "NETRAD"]
+    assert download_step.missing_index_variables(reduced) == ["LW_OUT", "SWC_F_MDS_*"]
+
+
+def test_a_run_adds_its_sites_to_the_tables(
+    download_step,
+    snapshot,
+    write_archive,
+    tmp_path,
+    monkeypatch,
+):
+    root = tmp_path / "archives"
+    calls = []
+
+    def fake_shuttle(arguments):
+        calls.append(arguments)
+        for site_id in arguments[arguments.index("-s") + 1:arguments.index("-o")]:
+            path = write_archive(root / "downloads", site_id=site_id)
+            for listed, _, _, name in CATALOGUE:
+                if listed == site_id:
+                    final = path.with_name(name)
+            path.rename(final)
+
+    monkeypatch.setattr(download_step, "run_shuttle", fake_shuttle)
+
+    def run(*options):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["step", "--snapshot-file", str(snapshot), "--archive-root", str(root), *options],
         )
-    rows = module.read_inventories([raw_root, inventory_root])
-    assert len(rows) == 1
-    assert rows[0]["product"] == "modis_ndvi"
+        return download_step.main()
+
+    assert run("--sites", "US-Mo3", "--list-only") == 0
+    assert calls == []
+    assert run("--sites", "US-Mo3") == 0
+    assert run("--sites", "AU-Ync", "US-Mo3") == 0
+    # The archive of the first run is kept, so only the new site is downloaded.
+    assert [call[call.index("-s") + 1:call.index("-o")] for call in calls] == [
+        ["US-Mo3"],
+        ["AU-Ync"],
+    ]
+    with (root / "inventory_fluxnet.csv").open(encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["site_id"] for row in rows] == ["AU-Ync", "US-Mo3"]
+    assert {row["status"] for row in rows} == {"ok"}
+    assert {row["missing_for_esi"] + row["missing_for_index"] for row in rows} == {""}
+
+
+def test_the_shuttle_is_installed_or_fetched_with_uv(download_step, monkeypatch):
+    programs = {"uv": "/programs/uv"}
+    monkeypatch.setattr(download_step.shutil, "which", programs.get)
+    assert download_step.shuttle_command()[:4] == ["/programs/uv", "tool", "run", "--from"]
+    programs["fluxnet-shuttle"] = "/programs/fluxnet-shuttle"
+    assert download_step.shuttle_command() == ["fluxnet-shuttle", "--no-logfile"]
+    programs.clear()
+    with pytest.raises(RuntimeError, match="FLUXNET Shuttle is missing"):
+        download_step.shuttle_command()

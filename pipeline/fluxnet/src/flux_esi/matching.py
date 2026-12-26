@@ -1,12 +1,12 @@
 """
 Script: matching.py
-Objective: Join tower ET/PET stress metrics to existing site-level dSMADI extraction tables.
-Author: Yi Yu, OpenAI Codex
+Objective: Join tower ESI with the SMADI and dSMADI series extracted at the towers.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-07-05
 Last updated: 2026-08-25
-Inputs: Tower window tables and dSMADI/CI CSV extracts.
-Outputs: Matched tower-vs-dSMADI tables and site correlation summaries.
-Usage: Import from flux_esi.pipeline and tests.
+Inputs: Windowed tower tables and the extracted series and condition indices of each site.
+Outputs: Matched tables and correlations by site and window.
+Usage: Import from flux_esi.pipeline.
 Dependencies: numpy, pandas
 """
 
