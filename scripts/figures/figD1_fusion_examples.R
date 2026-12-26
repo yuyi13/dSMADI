@@ -1,149 +1,134 @@
 #!/usr/bin/env Rscript
-# Script: fig_8_spatial_examples.R
-# Objective: Reproduce the Australian dSMADI paper figure associated with fig_8_spatial_examples.R.
-# Author: Yi Yu
+# Script: figD1_fusion_examples.R
+# Objective: Reproduce Fig. D1: observed and fused land surface temperature (LST) and NDVI at Whroo (WHR, 16 November 2018) and Yanco (YNC, 14 December 2019), with a 0.1-degree window of each tile enlarged.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2026-03-18
-# Last updated: 2026-08-25
-# Inputs: External processed dSMADI products documented in the script body.
-# Outputs: Publication figure files at paths documented in the script body.
-# Usage: Rscript 3_figure_scripts/au/fig_8_spatial_examples.R
-# Dependencies: R packages and external tools documented in the script body.
+# Last updated: 2026-12-22
+# Inputs: scripts/figures/source_data/figD1_{lst,ndvi}_{whroo_20181116,yanco_20191214}.tif and the same names ending in _zoom.tif
+# Outputs: scripts/figures/outputs/figD1_fusion_examples.png
+# Usage: Rscript scripts/figures/figD1_fusion_examples.R
+# Dependencies: R package terra
+# Plotting adapted from the original analysis code: fig_8_spatial_examples.R (processing archive).
 
-##################################################################
-# objective:   Figures for the analysis
-# author:      Yi Yu (yi.yu.phd@gmail.com)
-# last update: 2025-02-20
-# no runable code here, just for reference
-##################################################################
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+# R writes a space in the path of the script as ~+~.
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
+source(file.path(get_script_dir(), "tile_map_utils.R"))
 
-##################################################################
-# Fig. Spatial examples for downscaled LST and NDVI
-##################################################################
+# The map grid keeps the size of the original PNG (3200 x 1600 pixels) and its
+# position on the slide; the margins hold the text and keys added for the paper.
+PAGE <- describe_page(
+  grid_width = 3200, grid_height = 1600,
+  slide_left = 25.48, slide_top = 51.23, slide_width = 912.79,
+  left = 66, right = 69, top = 62, bottom = 255
+)
+TEXT_SIZE  <- 16
+LETTER_CEX <- 6
 
-source('/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/functions/function_SetupForGraphics.R')
-library(pals)
-library(fields)
+# Tile and zoom window of the two examples: c(xmin, xmax, ymin, ymax) in
+# degrees.
+EXAMPLES <- list(
+  whroo_20181116 = list(tile = c(144.2, 145.2, -36.8, -35.8), zoom = c(144.98, 145.08, -36.72, -36.62)),
+  yanco_20191214 = list(tile = c(146.0, 147.0, -35.3, -34.3), zoom = c(146.15, 146.25, -34.75, -34.65))
+)
 
-site_df = read.csv('/g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv')
+# Colours of the NDVI maps: the reversed ramp "haline" of the cmocean set, as
+# provided by the R package pals (24 anchor colours that give the same 64
+# colours). The published colour bar of NDVI was drawn with another ramp, the
+# vegetation ramp of figure_utils.R, and is reproduced as published.
+haline_ramp <- grDevices::colorRampPalette(c(
+  "#2A186C", "#2E1B87", "#2B229F", "#1D35A1", "#11459A", "#0C5294", "#115D8F", "#19678C",
+  "#22718A", "#2B7A89", "#328388", "#388D88", "#3E9886", "#44A284", "#4CAC80", "#55B67A",
+  "#62BF72", "#73C869", "#8AD060", "#A4D75C", "#BEDC62", "#D5E171", "#EAE784", "#FDEF9A"
+))
 
-path2h8_lst   = '/g/data/ym05/agri_drought/2_himawari_lst_masked/'
-path2lan_lst  = '/g/data/yx97/users_unikey/yiyu0116/agri_drought_gadi/1_landsat_lst_masked/'
-path2down_lst = '/g/data/ym05/agri_drought/3_downscaled_lst/'
+# The four columns of each variable: label and layer of the source data. The
+# column labelled ESTARFM of LST shows the Landsat LST, as in the published
+# figure; the processing store holds no ESTARFM product of LST.
+VARIABLES <- list(
+  lst  = list(
+    zlim    = c(288, 328),
+    colours = temperature_ramp(64),
+    layers  = c("himawari", "landsat", "landsat", "ubestarfm"),
+    labels  = c("Himawari", "Landsat", "ESTARFM", "ubESTARFM")
+  ),
+  ndvi = list(
+    zlim    = c(0.1, 0.6),
+    colours = rev(haline_ramp(64)),
+    layers  = c("modis", "landsat", "estarfm", "ubestarfm"),
+    labels  = c("MODIS", "Landsat", "ESTARFM", "ubESTARFM")
+  )
+)
 
-path2mod_vi   = '/g/data/ym05/agri_drought/2_modis_ndvi_nbar/'
-path2lan_vi   = '/g/data/yx97/users_unikey/yiyu0116/agri_drought_gadi/1_landsat_ndvi_masked/'
-path2down_vi  = '/g/data/ym05/agri_drought/3_downscaled_ndvi/'
-path2ub_vi    = '/g/data/ym05/agri_drought/3_downscaled_ndvi_ubestarfm/'
+# Letters of the 32 panels: a to z, then aa to af.
+PANEL_LETTERS <- paste0("(", c(letters, paste0("a", letters[seq_len(6)])), ")")
 
-DOI1 = as.Date('2018-11-16')
-DOI2 = as.Date('2019-12-14')
+# Draw one row of eight maps, LST and NDVI, for a tile or its zoom window. The
+# source data hold the values clipped to the limits of the colours.
+draw_map_row <- function(example_name, is_zoom, row_letters) {
+  example      <- EXAMPLES[[example_name]]
+  file_ending  <- ifelse(is_zoom, "_zoom.tif", ".tif")
+  panel_number <- 0
 
-lst_max = 328
-lst_min = 288
-vi_max  = 0.6
-vi_min  = 0.1
-
-fig_letters = c(letters, paste0('a', letters))
-
-#Whroo_ext = extent(144.6, 144.7, -36.5, -36.4) # Whroo cropland subset
-Yanco_ext = extent(146.15, 146.25, -34.75, -34.65) # Yanco cropland subset
-
-png('/g/data/ym05/agri_drought/figures/spatial_examples.png', width = 3200, height = 1600)
-m = matrix(1:32, ncol=8, nrow=4, byrow=TRUE)
-
-layout(m); par(family = "Arial", mar = c(0.5,0.5,0.5,0.5))
-
-for (i in c(10, 12)){
-
-    sitename = site_df$sitename[i]
-    aoi_ext  = extent(site_df$xmn[i], site_df$xmx[i], site_df$ymn[i], site_df$ymx[i])
-    #zoom_ext = extent(round(site_df$lon[i] + c(-0.05, 0.05), 2), round(site_df$lat[i] + c(-0.05, 0.05), 2))
-
-    if (i == 10){
-
-        DOI = DOI1; n = 1
-        zoom_ext = extent(round(site_df$lon[i] + c(-0.05, 0.05), 2), round(site_df$lat[i] + c(-0.05, 0.05), 2))
-
-    } else if (i == 12){
-
-        DOI = DOI2; n = 2
-        zoom_ext = get(paste0(sitename, '_ext'))
+  for (variable_name in names(VARIABLES)) {
+    variable <- VARIABLES[[variable_name]]
+    layers   <- terra::rast(source_data_path(paste0("figD1_", variable_name, "_", example_name, file_ending)))
+    for (layer_name in variable$layers) {
+      panel_number <- panel_number + 1
+      draw_layer(layers[[layer_name]], zlim = variable$zlim, col = variable$colours)
+      legend("topleft", legend = row_letters[panel_number], bty = "n", cex = LETTER_CEX)
+      if (!is_zoom) {
+        draw_zoom_window(example$tile, example$zoom)
+      }
     }
-
-    h8_lst   = raster(list.files(paste0(path2h8_lst, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-    lan_lst  = raster(list.files(paste0(path2lan_lst, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-    down_lst = raster(list.files(paste0(path2lan_lst, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-    ub_lst   = raster(list.files(paste0(path2down_lst, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-
-    mod_vi   = raster(list.files(paste0(path2mod_vi, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-    lan_vi   = raster(list.files(paste0(path2lan_vi, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-    down_vi  = raster(list.files(paste0(path2down_vi, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-    ub_vi    = raster(list.files(paste0(path2ub_vi, sitename), pattern=format(DOI, '%Y%m%d'), full.names = TRUE))
-
-    for (j in 1:2){
-        for (k in 1:8){
-
-            if (k <= 4){
-                val_min = lst_min; val_max = lst_max
-                select_col = TemperatureRamp(64)
-            } else {
-                val_min = vi_min; val_max = vi_max
-                select_col = rev(ocean.haline(64))
-            }
-
-            obj_rst = get(paste0(c('h8_lst', 'lan_lst', 'down_lst', 'ub_lst', 'mod_vi', 'lan_vi', 'down_vi', 'ub_vi')[k]))
-            obj_rst[obj_rst < val_min] = val_min; obj_rst[obj_rst > val_max] = val_max
-
-            if (j == 1){
-
-                image(obj_rst, col=select_col, zlim=c(val_min, val_max), xaxt='n', yaxt='n', xlab = NA, ylab = NA, cex.axis=1.5, cex.lab = 1.5)
-                rect(zoom_ext[1],zoom_ext[3],zoom_ext[2],zoom_ext[4], lwd = 6)
-                legend('topleft', paste0('(', fig_letters[k+16*(n-1)], ')'), bty='n', cex=6)
-                lines(c(site_df$xmn[i], zoom_ext[1]), c(site_df$ymn[i], zoom_ext[3]), lty=2, lwd=6)
-                lines(c(site_df$xmx[i], zoom_ext[2]), c(site_df$ymn[i], zoom_ext[3]), lty=2, lwd=6)
-
-            } else {
-
-                zoom_rst = crop(obj_rst, zoom_ext)
-                image(zoom_rst, col=select_col, zlim=c(val_min, val_max), xaxt='n', yaxt='n', xlab = NA, ylab = NA, cex.axis=1.5, cex.lab = 1.5)
-                legend('topleft', paste0('(', fig_letters[k+8+16*(n-1)], ')'), bty='n', cex=6)
-            }
-        }
-    }
+  }
 }
 
-dev.off()
+# Variables above, products below, sites on the left, dates on the right, and
+# the lines that separate the variables and the sites.
+draw_labels <- function() {
+  column_x <- c(82.21, 196.65, 309.91, 424.35, 539.39, 653.84, 767.09, 881.53)
+  labels   <- c(VARIABLES$lst$labels, VARIABLES$ndvi$labels)
 
-## legend
+  add_text(PAGE, c(251.70, 706.54), 40.95, c("LST", "NDVI"), TEXT_SIZE)
+  add_text(PAGE, column_x, 521.4, labels, TEXT_SIZE)
+  add_text(PAGE, 15.2, c(108.04, 221.58, 337.75, 449.70), c("WHR", "WHR zoomed", "YNC", "YNC zoomed"), TEXT_SIZE, srt = 90)
+  add_text(PAGE, 950.39, c(166.30, 399.68), c("16 Nov 2018", "14 Dec 2019"), TEXT_SIZE, srt = 90)
 
-png(paste0('/g/data/ym05/agri_drought/figures/legend.png'), width=1200, height=400)
+  line_lwd <- slide_lwd(PAGE, 2.25)
+  segments(26.49, 279.34, 937.26, 279.34, lwd = line_lwd, lend = "butt")
+  segments(481.87, 52.86, 481.87, 506.40, lwd = line_lwd, lend = "butt")
+}
 
-m = cbind(1,2)
-layout(m)
+# Colour bars of LST and NDVI.
+draw_keys <- function() {
+  add_text(PAGE, 101.63, 556.20, "LST (K)", TEXT_SIZE)
+  add_colour_bar(
+    PAGE, c(153.81, 409.14), c(547.13, 556.77),
+    VARIABLES$lst$colours, VARIABLES$lst$zlim,
+    ticks = seq(290, 320, by = 10), label_y = 571.5, size_pt = TEXT_SIZE, tick_length = 3.4, digits = 0
+  )
 
-plot.new()
-image.plot(legend.only = TRUE,                 # This tells R to draw only the legend
-           zlim         = c(lst_min, lst_max), # Set the range of values
-           col          = TemperatureRamp(64), # Choose your color palette
-           horizontal   = TRUE,                # Make the legend horizontal
-           legend.mar   = 4,                   # Adjust space between plot and legend
-           legend.width = 1,                   # Control legend bar thickness
-           axis.args = list(                   # This is where we can customize the axis labels
-                family = "Arial",
-                mgp = c(3, 2, 0),              # smaller 2nd value -> numbers closer to the scale
-                cex.axis = 2.5)                # larger axis-number font
-)
+  add_text(PAGE, 565.98, 556.20, "NDVI", TEXT_SIZE)
+  add_colour_bar(
+    PAGE, c(612.69, 867.86), c(547.13, 556.77),
+    vegetation_ramp(64), VARIABLES$ndvi$zlim,
+    ticks = seq(0.1, 0.6, by = 0.1), label_y = 571.5, size_pt = TEXT_SIZE, tick_length = 3.4
+  )
+}
 
-plot.new()
-image.plot(legend.only = TRUE,                 # This tells R to draw only the legend
-           zlim         = c(vi_min, vi_max),   # Set the range of values
-           col          = vegeRamp(64),        # Choose your color palette
-           horizontal   = TRUE,                # Make the legend horizontal
-           legend.mar   = 4,                   # Adjust space between plot and legend
-           legend.width = 1,                   # Control legend bar thickness
-           axis.args = list(                   # This is where we can customize the axis labels
-                family = "Arial",
-                mgp = c(3, 2, 0),              # smaller 2nd value -> numbers closer to the scale
-                cex.axis = 2.5)                # larger axis-number font
-)
-dev.off()
+draw_figure <- function() {
+  set_map_grid(PAGE, matrix(seq_len(32), nrow = 4, byrow = TRUE))
+  par(mar = rep(0.5, 4))
+  draw_map_row("whroo_20181116", is_zoom = FALSE, PANEL_LETTERS[seq_len(8)])
+  draw_map_row("whroo_20181116", is_zoom = TRUE, PANEL_LETTERS[8 + seq_len(8)])
+  draw_map_row("yanco_20191214", is_zoom = FALSE, PANEL_LETTERS[16 + seq_len(8)])
+  draw_map_row("yanco_20191214", is_zoom = TRUE, PANEL_LETTERS[24 + seq_len(8)])
+
+  open_annotations(PAGE)
+  draw_labels()
+  draw_keys()
+}
+
+save_png("figD1_fusion_examples.png", width = PAGE$width, height = PAGE$height, draw = draw_figure)

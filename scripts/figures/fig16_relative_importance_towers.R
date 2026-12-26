@@ -1,157 +1,142 @@
 #!/usr/bin/env Rscript
-# Script: fig_17_relaimpo_stacked.R
-# Objective: Plot the relative importance of each SMADI component as site-level stacked bars.
-# Author: Yi Yu (yi.yu.phd@gmail.com)
+# Script: fig16_relative_importance_towers.R
+# Objective: Reproduce Fig. 16 of the dSMADI paper: relative importance of rSMCI, rTCI and lagged VCI to SMADI at the 12 OzFlux towers from the Taylor-series variance decomposition, ordered by the share of the lagged VCI.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2026-03-17
-# Last updated: 2026-08-25
-# Inputs: /g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv; /g/data/ym05/agri_drought/4_smadi_extracted/in_situ/ci/*_ci_in_situ.csv; /g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/functions/rel_imp_deterministic.R
-# Outputs: /g/data/ym05/agri_drought/figures/rel_imp_smadi_components.png; /g/data/ym05/agri_drought/figures/legend.png
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/au/fig_17_relaimpo_stacked.R
-# Dependencies: lubridate, relaimpo, vioplot, ggsci
+# Last updated: 2026-12-22
+# Inputs: scripts/figures/source_data/fig16_tower_condition_indices.csv; scripts/analysis/functions/rel_imp_deterministic.R
+# Outputs: scripts/figures/outputs/fig16_relative_importance_towers.png
+# Usage: Rscript scripts/figures/fig16_relative_importance_towers.R
+# Dependencies: base R
+# Plotting adapted from the original analysis code: fig_17_relaimpo_stacked.R (processing archive).
 
-# Source the new deterministic importance function
-source('/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/functions/rel_imp_deterministic.R')
-library(lubridate)
-library(relaimpo)
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+# R writes a space in the path of the script as ~+~.
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
 
-# need to run 8_in_situ_norm.R first
-path2ci    = '/g/data/ym05/agri_drought/4_smadi_extracted/in_situ/ci/'
-path2smadi = '/g/data/ym05/agri_drought/4_smadi_extracted/in_situ/extracted/'
+# The decomposition is the function of the analysis code itself, so that the
+# figure cannot differ from the method.
+source(file.path(get_repo_root(), "scripts", "analysis", "functions", "rel_imp_deterministic.R"))
 
-site_df    = read.csv('/g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv')
+# Geometry in pixels. The bars keep the size of the original picture (1600 x
+# 800 pixels), so that its text sizes apply unchanged. Room on the left and
+# above holds the titles and braces that were added in PowerPoint for the
+# paper; the empty lower margin of the picture is cut, as in the paper.
+BAR_AREA    <- c(left = 57.6, right = 1592.8, top = 57.6, bottom = 684.8)
+LEFT_SPACE  <- 24
+TOP_SPACE   <- 40
+PLOT_WIDTH  <- 1620
+PLOT_HEIGHT <- 773
 
-rel_imp_df = data.frame(matrix(nrow=12, ncol=3))
+# Text sizes: labels of the original code, titles and key added for the paper.
+LABEL_CEX <- 2.5
+TITLE_CEX <- 2.6
+KEY_CEX   <- 2.8
 
-for (i in 1:nrow(site_df)){
+# NEJM colours with 40% opacity, from the bottom to the top of each bar.
+COMPONENT_COLOURS <- grDevices::adjustcolor(NEJM_COLOURS[c("blue", "red", "yellow")], alpha.f = 0.4)
 
-    sitename = site_df$sitename[i]
-    smadi_df = read.csv(paste0(path2ci, sitename, '_ci_in_situ.csv'))
+# Segments below this share are too short for a centred label. Their label
+# ends just below the top of the segment instead.
+SMALL_SEGMENT <- 0.08
 
-    # consider the time lag of vegetation
-    smadi_df$vci_ub_lag    = c(smadi_df$vci_ub[15:length(smadi_df$vci_ub)], rep(NA, 14))
-
-    smadi_df$smadi_in_situ = smadi_df$rsmci * smadi_df$rtci / smadi_df$vci_ub_lag
-    smadi_df$smadi_in_situ_log = log(smadi_df$smadi_in_situ + 1, base = 40)
-
-    smadi_df[smadi_df == 0 | smadi_df == Inf] = NA
-    smadi_df = na.omit(smadi_df)
-
-    # combine time series
-    combined_ts = c(smadi_df$smadi_in_situ_log, smadi_df$rsmci, smadi_df$rtci, smadi_df$vci_ub_lag)
-
-    # calculate relative importance
-    rel_imp_taylor = rel_imp_deterministic(combined_ts, method = "taylor")
-
-    rel_imp_df[i,] = rel_imp_taylor
+# Relative importance of the three components at one tower. SMADI follows from
+# the daily indices, with the logarithm of base 40 of the paper.
+decompose_site <- function(daily) {
+  smadi <- log(daily$rsmci * daily$rtci / daily$vci_lag + 1, base = 40)
+  rel_imp_deterministic(c(smadi, daily$rsmci, daily$rtci, daily$vci_lag), method = "taylor")
 }
 
-names(rel_imp_df) = c('rsmci', 'rtci', 'vci_lag')
-rel_imp_df = as.data.frame(rel_imp_df / rowSums(rel_imp_df))
-
-round_to_sum = function(x, digits = 2, total = 1) {
-
-    scale_factor = 10^digits
-    scaled_values = x * scale_factor
-    rounded_down = floor(scaled_values + 1e-8)
-    remainder = as.integer(round(total * scale_factor - sum(rounded_down)))
-
-    if (remainder > 0) {
-        remainder_order = order(scaled_values - rounded_down, decreasing = TRUE)
-        rounded_down[remainder_order[1:remainder]] = rounded_down[remainder_order[1:remainder]] + 1
-    }
-
-    if (remainder < 0) {
-        remainder_order = order(scaled_values - rounded_down, decreasing = FALSE)
-        rounded_down[remainder_order[1:abs(remainder)]] = rounded_down[remainder_order[1:abs(remainder)]] - 1
-    }
-
-    rounded_down / scale_factor
+# Round the three shares of a bar to two decimals so that they still sum to
+# one: every share is rounded down, then the missing hundredths go to the
+# shares with the largest remainders.
+round_to_sum <- function(shares) {
+  hundredths <- floor(shares * 100 + 1e-8)
+  missing    <- as.integer(round(100 - sum(hundredths)))
+  receivers  <- order(shares * 100 - hundredths, decreasing = TRUE)[seq_len(missing)]
+  hundredths[receivers] <- hundredths[receivers] + 1
+  hundredths / 100
 }
 
-# plot the relative importance
-library(vioplot)
-library(ggsci)
+# Positions of the added elements are given in pixels of the original picture;
+# these functions turn them into plot coordinates.
+to_plot_x <- function(pixels) {
+  grconvertX(pixels + LEFT_SPACE, from = "device", to = "user")
+}
 
-# adjust the rows to group them based on land cover / vegetation contribution
-rel_imp_df$sitename = site_df$sitename
-rel_imp_df$siteid = site_df$siteid
-adjusted_df = rel_imp_df[c(2,6,10,12,4,5,11,1,3,7,8,9),] # based on land cover
-veg_ord_df  = rel_imp_df[order(rel_imp_df$vci_lag, decreasing = TRUE),]
-bar_values  = t(as.matrix(veg_ord_df[,1:3]))
-label_values = t(apply(as.matrix(veg_ord_df[,1:3]), 1, round_to_sum, digits = 2))
-label_matrix = t(label_values)
-stack_midpoints = apply(bar_values, 2, cumsum) - (bar_values / 2)
-stack_tops = apply(bar_values, 2, cumsum)
-component_label_cex = 2.5
-small_segment_threshold = 0.08
-vertical_edge_padding = 0.01
+to_plot_y <- function(pixels) {
+  grconvertY(pixels + TOP_SPACE, from = "device", to = "user")
+}
 
-SCICOL = pal_nejm('default', alpha=0.4)(8)
+# Draw a brace that opens downwards over the bars of one group. Each quarter
+# of its curves is part of an ellipse.
+draw_brace <- function(x_left, x_right) {
+  y_tip    <- 0.6
+  y_line   <- 28.8
+  y_end    <- 57.1
+  radius   <- 4.7
+  x_tip    <- (x_left + x_right) / 2
+  angle    <- seq(0, pi / 2, length.out = 20)
+  half_x   <- c(x_left + radius * (1 - cos(angle)), x_tip - radius * (1 - sin(angle)))
+  half_y   <- c(y_end - (y_end - y_line) * sin(angle), y_tip + (y_line - y_tip) * cos(angle))
+  outline  <- list(x = c(half_x, rev(2 * x_tip - half_x)), y = c(half_y, rev(half_y)))
+  lines(to_plot_x(outline$x), to_plot_y(outline$y), col = "#4472C4", lwd = 3.5, xpd = NA)
+}
 
-png('/g/data/ym05/agri_drought/figures/rel_imp_smadi_components.png', width = 1600, height = 800)
+# Draw the key of the components in the right margin, read upwards.
+draw_component_key <- function() {
+  box_bottom  <- c(597, 434.5, 272)
+  label_start <- c(557.5, 396, 234)
+  label_base  <- c(1586, 1586, 1592.3)
+  labels      <- expression(rSMCI, rTCI, VCI[lag])
 
-# Set up the plotting window with appropriate margins
-par(family = "Arial", mar = c(8, 4, 4, 0.5)) # Bottom, left, top, right margins
+  rect(to_plot_x(1562.6), to_plot_y(box_bottom), to_plot_x(1585), to_plot_y(box_bottom - 25), col = COMPONENT_COLOURS, xpd = NA)
+  text(to_plot_x(label_base), to_plot_y(label_start), labels = labels, adj = c(0, 0), srt = 90, cex = KEY_CEX, xpd = NA)
+}
 
-# Create the stacked bar plot
-bp <- barplot(bar_values,
-            col = SCICOL[c(2, 1, 7)], # Colours for rSMCI, rTCI, VCI_lag         
-            space = 0.2,
-            ylim = c(0,1),
-            names.arg = rep(NA,12), 
-            xlab = '',
-            ylab = '',
-            main = '',
-            cex.axis  = 2.5
-)
+# Decompose the daily indices of each tower and order the towers by the share
+# of the lagged VCI, from left to right.
+indices    <- utils::read.csv(source_data_path("fig16_tower_condition_indices.csv"), stringsAsFactors = FALSE)
+importance <- sapply(split(indices, indices$site), decompose_site)
+importance <- importance[, order(importance[3, ], decreasing = TRUE)]
 
-text(x = bp,                   # X-coordinates from barplot
-    y = -0.05,                 # Position below the bars
-    labels = veg_ord_df$siteid,# Use site ID
-    srt = 0,                   # Rotate text 45 degrees
-    xpd = TRUE,                # Allow plotting outside the plot region
-    cex = 2.5
-)
+draw_figure <- function() {
+  # The png() device has 72 pixels per inch, the unit of the margins.
+  par(mai = c(
+    PLOT_HEIGHT - TOP_SPACE - BAR_AREA[["bottom"]],
+    LEFT_SPACE + BAR_AREA[["left"]],
+    TOP_SPACE + BAR_AREA[["top"]],
+    PLOT_WIDTH - LEFT_SPACE - BAR_AREA[["right"]]
+  ) / 72)
 
-label_rotation = if (par("las") %in% c(0, 3)) 90 else 0
-label_x = rep(bp, each = nrow(bar_values))
-label_y = as.vector(stack_midpoints)
-label_top_y = as.vector(stack_tops) - vertical_edge_padding
-label_strings = formatC(as.vector(label_matrix), format = 'f', digits = 2)
-small_segment_idx = as.vector(bar_values) < small_segment_threshold
+  bar_x <- barplot(
+    importance,
+    col       = COMPONENT_COLOURS,
+    space     = 0.2,
+    ylim      = c(0, 1),
+    names.arg = rep(NA, ncol(importance)),
+    cex.axis  = LABEL_CEX
+  )
+  text(bar_x, -0.05, labels = colnames(importance), cex = LABEL_CEX, xpd = TRUE)
 
-text(x = label_x[!small_segment_idx],
-     y = label_y[!small_segment_idx],
-     labels = label_strings[!small_segment_idx],
-     srt = label_rotation,
-     adj = c(0.5, 0.5),
-     cex = component_label_cex)
+  # Print the share in the middle of each segment, or at its top when the
+  # segment is too short.
+  segment_top <- apply(importance, 2, cumsum)
+  is_small    <- importance < SMALL_SEGMENT
+  label_x     <- bar_x[col(importance)]
+  label_y     <- segment_top - ifelse(is_small, 0.01, importance / 2)
+  labels      <- sprintf("%.2f", apply(importance, 2, round_to_sum))
+  text(label_x[!is_small], label_y[!is_small], labels = labels[!is_small], srt = 90, cex = LABEL_CEX)
+  text(label_x[is_small], label_y[is_small], labels = labels[is_small], srt = 90, adj = c(1, 0.5), cex = LABEL_CEX)
 
-text(x = label_x[small_segment_idx],
-     y = label_top_y[small_segment_idx],
-     labels = label_strings[small_segment_idx],
-     srt = label_rotation,
-     adj = c(1, 0.5),
-     cex = component_label_cex)
+  # Titles, braces and key that were added in PowerPoint for the paper.
+  text(to_plot_x(-7), to_plot_y(374), labels = "Relative importance", srt = 90, cex = TITLE_CEX, xpd = NA)
+  text(to_plot_x(404), to_plot_y(-21), labels = "Footprint spanning mixed landscapes", cex = TITLE_CEX, xpd = NA)
+  text(to_plot_x(1126), to_plot_y(-21), labels = "Footprint located within dense vegetation", cex = TITLE_CEX, xpd = NA)
+  draw_brace(162.5, 644.1)
+  draw_brace(765.2, 1486.3)
+  draw_component_key()
+}
 
-dev.off()
-
-# add legend
-png('/g/data/ym05/agri_drought/figures/legend.png', width = 800, height = 800)
-
-par(family = "Arial")
-
-# Add empty plot with no axes
-plot(10, type = "n", axes = FALSE, xlab = "", ylab = "")
-
-legend('center',
-       xpd = TRUE,          # Allow plotting outside the plot region
-       legend = c("rSMCI", "rTCI", expression(VCI[lag])),
-       fill = SCICOL[c(2, 1, 7)],
-       bty = "n",
-       horiz = TRUE,        # Make legend horizontal
-       cex  = 2.5,
-       x.intersp = 0.5      # Reduce spacing between legend items
-)
-
-dev.off()
+save_png("fig16_relative_importance_towers.png", width = PLOT_WIDTH, height = PLOT_HEIGHT, draw = draw_figure)

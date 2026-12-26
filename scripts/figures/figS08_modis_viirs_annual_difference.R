@@ -1,644 +1,173 @@
 #!/usr/bin/env Rscript
-# Script: fig_a7_modis_viirs_annual_difference.R
-# Objective: Plot daily MODIS-minus-VIIRS NDVI differences for four agricultural sites as annual violins with jittered samples.
-# Author: Yi Yu
+# Script: figS08_modis_viirs_annual_difference.R
+# Objective: Reproduce Fig. S8 of the dSMADI paper: annual distributions of the daily NDVI difference MCD43A4 (MODIS) minus VNP43IA4 (VIIRS) at CPR, RIG, WHR and YNC in 2016-2023, with the linear trend, its p value, R2 and the number of days.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2026-07-06
-# Last updated: 2026-08-25
-# Inputs: /scratch/os22/yy4778/agri_drought/2_viirs_ndvi_nbar/comparison/tower_daily_modis_viirs.csv
-# Outputs: /g/data/ym05/agri_drought/figures/modis_viirs_annual_difference.png
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/au/fig_a7_modis_viirs_annual_difference.R
-# Dependencies: Base R and R packages ggsci and vioplot
+# Last updated: 2026-12-22
+# Inputs: scripts/figures/source_data/figS08_daily_modis_minus_viirs_ndvi.csv
+# Outputs: scripts/figures/outputs/figS08_modis_viirs_annual_difference.png
+# Usage: Rscript scripts/figures/figS08_modis_viirs_annual_difference.R
+# Dependencies: base R
+# Plotting adapted from the original analysis code: fig_s7_modis_viirs_annual_difference.R (processing archive).
 
-VIIRS_ROOT <- file.path(
-  "/scratch/os22/yy4778",
-  "agri_drought",
-  "2_viirs_ndvi_nbar"
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+# R writes a space in the path of the script as ~+~.
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
+
+# Geometry in pixels. The panels keep the size of the original picture (3000 x
+# 1800 pixels), so that the original text sizes and line widths apply
+# unchanged. The space on the left holds the title of the vertical axis, which
+# was added in PowerPoint for the paper.
+PLOT_WIDTH  <- 3000
+PLOT_HEIGHT <- 1800
+LEFT_SPACE  <- 47
+
+# Text sizes relative to the base size that layout() sets for two rows and two
+# columns: text of the original code and axis titles added for the paper.
+PANEL_TEXT_CEX <- 4
+TITLE_CEX      <- 5.9
+
+# One NEJM colour per site: 40% opaque in the violins, 60% in the points and
+# 18% in the confidence band of the trend.
+SITE_COLOURS <- c(
+  CPR = NEJM_COLOURS[["red"]],
+  RIG = NEJM_COLOURS[["blue"]],
+  WHR = NEJM_COLOURS[["orange"]],
+  YNC = NEJM_COLOURS[["green"]]
 )
-COMPARISON_DIR <- file.path(VIIRS_ROOT, "comparison")
-FIGURE_DIR <- "/g/data/ym05/agri_drought/figures"
-FOCAL_SITE_IDS <- c("CPR", "RIG", "WHR", "YNC")
-OUTLIER_IQR_MULTIPLIER <- 1.5
-JITTER_HALF_WIDTH <- 0.055
 
+# Largest half-width of a violin and of the point cloud behind it, in years.
+VIOLIN_HALF_WIDTH <- 0.24
+CLOUD_HALF_WIDTH  <- 0.055
 
-annual_difference_plot_settings <- function() {
-  list(
-    axis_cex          = 4.0,
-    label_cex         = 4.0,
-    panel_label_cex   = 4.0,
-    metric_cex        = 4.0,
-    legend_cex        = 4.5,
-    jitter_cex        = 2.8,
-    violin_wex        = 0.60,
-    violin_lwd        = 2.2,
-    trend_lwd         = 4.0,
-    zero_lwd          = 2.0,
-    mgp               = c(2, 3, 0)
-  )
+# TRUE for the values inside the Tukey fences: at most 1.5 times the
+# interquartile range beyond the quartiles.
+is_within_fences <- function(values) {
+  quartiles <- stats::quantile(values, probs = c(0.25, 0.75), names = FALSE)
+  margin    <- 1.5 * (quartiles[2] - quartiles[1])
+  values >= quartiles[1] - margin & values <= quartiles[2] + margin
 }
 
-
-annual_difference_axis_labels <- function() {
-  list(
-    x = NA_character_,
-    y = NA_character_
-  )
-}
-
-
-annual_difference_colours <- function() {
-  if (!requireNamespace("ggsci", quietly = TRUE)) {
-    stop("The R package 'ggsci' is required for comparison plot colours.")
-  }
-
-  scicol <- ggsci::pal_nejm("default", alpha = 1)(4)
-  list(
-    scicol        = scicol,
-    violin_fill   = grDevices::adjustcolor(
-      scicol,
-      alpha.f = 0.4
-    ),
-    jitter_fill   = grDevices::adjustcolor(
-      scicol,
-      alpha.f = 0.6
-    ),
-    jitter_border = grDevices::adjustcolor(
-      "grey80",
-      alpha.f = 1
-    )
-  )
-}
-
-
-highlight_site_colours <- function() {
-  scicol <- annual_difference_colours()$scicol
-  c(
-    CPR = scicol[1],
-    RIG = scicol[2],
-    WHR = scicol[3],
-    YNC = scicol[4]
-  )
-}
-
-
-validate_annual_violin_columns <- function(daily_df) {
-  required_columns <- c(
-    "siteid",
-    "delta_ndvi"
-  )
-  missing_columns <- setdiff(
-    required_columns,
-    names(daily_df)
-  )
-  if (length(missing_columns) > 0L) {
-    stop(
-      sprintf(
-        "Daily comparison data are missing columns: %s",
-        paste(missing_columns, collapse = ", ")
-      )
-    )
-  }
-  if (!("year" %in% names(daily_df)) && !("date" %in% names(daily_df))) {
-    stop("Daily comparison data must include either 'year' or 'date'.")
-  }
-
-  TRUE
-}
-
-
-tukey_outlier_bounds <- function(
-  values,
-  multiplier = OUTLIER_IQR_MULTIPLIER
-) {
-  finite_values <- values[is.finite(values)]
-  if (length(finite_values) < 4L) {
-    return(
-      c(
-        lower = -Inf,
-        upper = Inf
-      )
-    )
-  }
-
-  quartiles <- stats::quantile(
-    finite_values,
-    probs = c(0.25, 0.75),
-    na.rm = TRUE,
-    names = FALSE,
-    type = 7
-  )
-  iqr_value <- diff(quartiles)
-  if (!is.finite(iqr_value) || iqr_value <= 0) {
-    return(
-      c(
-        lower = -Inf,
-        upper = Inf
-      )
-    )
-  }
-
-  c(
-    lower = quartiles[1] - multiplier * iqr_value,
-    upper = quartiles[2] + multiplier * iqr_value
-  )
-}
-
-
-flag_annual_violin_outliers <- function(
-  data_df,
-  multiplier = OUTLIER_IQR_MULTIPLIER
-) {
-  output <- data_df
-  output$annual_violin_outlier <- FALSE
-  output$annual_violin_lower <- NA_real_
-  output$annual_violin_upper <- NA_real_
-  if (nrow(output) == 0L) {
-    return(output)
-  }
-
-  group_id <- interaction(
-    output$year,
-    output$siteid,
-    drop = TRUE,
-    lex.order = TRUE
-  )
-  group_rows <- split(
-    seq_len(nrow(output)),
-    group_id
-  )
-  for (rows in group_rows) {
-    bounds <- tukey_outlier_bounds(
-      output$delta_ndvi[rows],
-      multiplier = multiplier
-    )
-    output$annual_violin_lower[rows] <- bounds[["lower"]]
-    output$annual_violin_upper[rows] <- bounds[["upper"]]
-    output$annual_violin_outlier[rows] <-
-      output$delta_ndvi[rows] < bounds[["lower"]] |
-      output$delta_ndvi[rows] > bounds[["upper"]]
-  }
-
-  output
-}
-
-
-prepare_modis_viirs_annual_violin_data <- function(
-  daily_df,
-  filter_outliers = TRUE,
-  outlier_multiplier = OUTLIER_IQR_MULTIPLIER
-) {
-  validate_annual_violin_columns(daily_df)
-  output <- daily_df
-  if (!("year" %in% names(output))) {
-    output$date <- as.Date(output$date)
-    output$year <- as.integer(format(output$date, "%Y"))
-  }
-  if (!("date" %in% names(output))) {
-    output$date <- as.Date(NA)
-  }
-
-  output$delta_ndvi <- as.numeric(output$delta_ndvi)
-  output$year <- as.integer(output$year)
-  output <- output[
-    output$siteid %in% FOCAL_SITE_IDS &
-      is.finite(output$delta_ndvi) &
-      is.finite(output$year),
-    ,
-    drop = FALSE
-  ]
-  output$siteid <- factor(
-    output$siteid,
-    levels = FOCAL_SITE_IDS
-  )
-  output <- flag_annual_violin_outliers(
-    output,
-    multiplier = outlier_multiplier
-  )
-  if (filter_outliers) {
-    output <- output[
-      !output$annual_violin_outlier,
-      ,
-      drop = FALSE
-    ]
-  }
-  output <- output[
-    order(
-      output$year,
-      output$siteid,
-      output$date
-    ),
-    ,
-    drop = FALSE
-  ]
-  row.names(output) <- NULL
-
-  output
-}
-
-
-annual_violin_positions <- function(years) {
-  data.frame(
-    year = years,
-    x    = years
-  )
-}
-
-
-annual_panel_layout <- function() {
-  matrix(
-    seq_along(FOCAL_SITE_IDS),
-    nrow = 2,
-    byrow = TRUE
-  )
-}
-
-
-annual_trend_significance <- function(p_value) {
-  if (!is.finite(p_value)) {
-    return("n.s.")
-  }
-  if (p_value < 0.001) {
-    return("***")
-  }
-  if (p_value < 0.01) {
-    return("**")
-  }
-  if (p_value < 0.05) {
-    return("*")
-  }
-  "n.s."
-}
-
-
-format_p_expression <- function(p_value) {
-  if (!is.finite(p_value)) {
-    return(bquote(italic(p) == "NA"))
-  }
-  if (p_value < 0.001) {
-    return(bquote(italic(p) < 0.001))
-  }
-  formatted_p_value <- sprintf("%.3f", p_value)
-  bquote(italic(p) == .(formatted_p_value))
-}
-
-
-annual_site_trend_metrics <- function(site_df) {
-  matched <- site_df[
-    is.finite(site_df$year) &
-      is.finite(site_df$delta_ndvi),
-    ,
-    drop = FALSE
-  ]
-  matched_n <- nrow(matched)
-  if (matched_n < 3L || length(unique(matched$year)) < 2L) {
-    return(
-      data.frame(
-        n         = matched_n,
-        slope     = NA_real_,
-        p_value   = NA_real_,
-        r_squared = NA_real_
-      )
-    )
-  }
-
-  fit <- stats::lm(
-    delta_ndvi ~ year,
-    data = matched
-  )
-  fit_summary <- summary(fit)
-  coefficient_table <- coef(fit_summary)
-  data.frame(
-    n         = matched_n,
-    slope     = coefficient_table["year", "Estimate"],
-    p_value   = coefficient_table["year", "Pr(>|t|)"],
-    r_squared = fit_summary$r.squared
-  )
-}
-
-
-annual_metric_label <- function(trend_metrics) {
-  slope_label <- sprintf("%.4f", trend_metrics$slope)
-  significance_label <- annual_trend_significance(
-    trend_metrics$p_value
-  )
-  p_expression <- format_p_expression(trend_metrics$p_value)
-  r_squared_label <- sprintf("%.2f", trend_metrics$r_squared)
-  n_label <- sprintf("%d", trend_metrics$n)
-
-  # Plotmath renders the unit exponent and R-squared as true superscripts.
-  as.expression(
-    bquote(
-      slope == .(slope_label) ~ yr^{-1} ~ .(significance_label) ~
-        "|" ~ .(p_expression) ~ "|" ~ R^2 == .(r_squared_label) ~
-        "|" ~ N == .(n_label)
-    )
-  )
-}
-
-
-annual_trend_prediction <- function(site_df, plot_years) {
-  matched <- site_df[
-    is.finite(site_df$year) &
-      is.finite(site_df$delta_ndvi),
-    ,
-    drop = FALSE
-  ]
-  if (nrow(matched) < 3L || length(unique(matched$year)) < 2L) {
-    return(NULL)
-  }
-
-  fit <- stats::lm(
-    delta_ndvi ~ year,
-    data = matched
-  )
-  prediction_years <- seq(
-    min(plot_years),
-    max(plot_years),
-    length.out = 100
-  )
-  prediction_df <- data.frame(
-    year = prediction_years
-  )
-  predictions <- stats::predict(
-    fit,
-    newdata = prediction_df,
-    interval = "confidence"
-  )
-  data.frame(
-    year = prediction_years,
-    fit  = predictions[, "fit"],
-    lwr  = predictions[, "lwr"],
-    upr  = predictions[, "upr"]
-  )
-}
-
-
-draw_annual_trend_band <- function(
-  trend_prediction,
-  site_colour
-) {
-  if (is.null(trend_prediction)) {
-    return(invisible(FALSE))
-  }
+# Draw a violin as the R package vioplot does: a Gaussian kernel density with
+# the normal-reference bandwidth at 100 points between the extremes, scaled to
+# the same largest width for every year.
+draw_violin <- function(values, year, colour) {
+  n_values  <- length(values)
+  bandwidth <- stats::sd(values) * (4 / (3 * n_values))^(1 / 5)
+  levels    <- seq(min(values), max(values), length.out = 100)
+  density   <- sapply(levels, function(level) mean(stats::dnorm(level, mean = values, sd = bandwidth)))
+  width     <- VIOLIN_HALF_WIDTH * density / max(density)
   polygon(
-    x = c(
-      trend_prediction$year,
-      rev(trend_prediction$year)
-    ),
-    y = c(
-      trend_prediction$lwr,
-      rev(trend_prediction$upr)
-    ),
-    col = grDevices::adjustcolor(
-      site_colour,
-      alpha.f = 0.18
-    ),
+    c(year - width, rev(year + width)),
+    c(levels, rev(levels)),
+    col    = grDevices::adjustcolor(colour, alpha.f = 0.4),
+    border = colour,
+    lwd    = 2.2
+  )
+}
+
+# Draw the values of one year as points. A fixed sequence spreads them
+# sideways, so that the figure is the same in every run.
+draw_cloud <- function(values, year, colour) {
+  spread <- ((seq_along(values) * 37) %% 101) / 100 - 0.5
+  points(
+    year + spread * 2 * CLOUD_HALF_WIDTH, values,
+    pch = 21,
+    bg  = grDevices::adjustcolor(colour, alpha.f = 0.6),
+    col = "grey80",
+    cex = 2.8,
+    lwd = 1.3
+  )
+}
+
+# Label of the trend: slope with its significance, p value, R2 and number of
+# days. Three stars mean p < 0.001, two p < 0.01, one p < 0.05. The signs "="
+# and "<" are ordinary text, because plotmath would take them from a symbol
+# font whose width differs between machines.
+format_trend_label <- function(trend) {
+  coefficients <- summary(trend)$coefficients
+  p_value      <- coefficients["year", "Pr(>|t|)"]
+  slope        <- sprintf("%.4f", coefficients["year", "Estimate"])
+  stars        <- c("***", "**", "*", "n.s.")[findInterval(p_value, c(0, 0.001, 0.01, 0.05))]
+  p_text       <- if (p_value < 0.001) { " < 0.001" } else { sprintf(" = %.3f", p_value) }
+  r_squared    <- sprintf("%.2f", summary(trend)$r.squared)
+  n_days       <- stats::nobs(trend)
+
+  as.expression(bquote(paste(
+    "slope = ", .(slope), " yr"^-1, " ", .(stars), " | ", italic(p), .(p_text),
+    " | R"^2, " = ", .(r_squared), " | N = ", .(n_days)
+  )))
+}
+
+# Draw one site: the zero line, the confidence band of the trend, a violin and
+# a point cloud per year, and the trend line on top.
+draw_panel <- function(site_values, site, panel_letter, value_limits) {
+  years  <- sort(unique(site_values$year))
+  colour <- SITE_COLOURS[[site]]
+  trend  <- stats::lm(difference ~ year, data = site_values)
+  fitted <- data.frame(year = seq(min(years), max(years), length.out = 100))
+  fitted <- cbind(fitted, stats::predict(trend, newdata = fitted, interval = "confidence"))
+
+  plot(NA, xlim = range(years) + c(-0.55, 0.55), ylim = value_limits, xlab = NA, ylab = NA, xaxt = "n", yaxt = "n")
+  axis(1, at = years, cex.axis = PANEL_TEXT_CEX)
+
+  # Ticks every 0.05 with labels every 0.10: the original axis left out every
+  # other label because the labels overlapped at this text size.
+  axis(2, at = seq(-0.15, 0.1, by = 0.05), labels = FALSE)
+  axis(2, at = c(-0.15, -0.05, 0.05), tick = FALSE, cex.axis = PANEL_TEXT_CEX)
+  abline(h = 0, lty = 2, lwd = 2)
+  polygon(
+    c(fitted$year, rev(fitted$year)),
+    c(fitted$lwr, rev(fitted$upr)),
+    col    = grDevices::adjustcolor(colour, alpha.f = 0.18),
     border = NA
   )
-  invisible(TRUE)
+
+  for (year in years) {
+    values <- site_values$difference[site_values$year == year]
+    draw_violin(values, year, colour)
+    draw_cloud(values, year, colour)
+  }
+  lines(fitted$year, fitted$fit, col = colour, lwd = 4, lty = 2)
+
+  legend("topleft", legend = sprintf("(%s) %s", panel_letter, site), bty = "n", cex = PANEL_TEXT_CEX)
+  legend("bottom", legend = format_trend_label(trend), bty = "n", cex = PANEL_TEXT_CEX)
 }
 
+daily            <- utils::read.csv(source_data_path("figS08_daily_modis_minus_viirs_ndvi.csv"), stringsAsFactors = FALSE)
+daily            <- daily[order(daily$site, daily$date), ]
+daily$year       <- as.integer(substr(daily$date, 1, 4))
+daily$difference <- daily$ndvi_difference
 
-draw_annual_trend_line <- function(
-  trend_prediction,
-  site_colour,
-  settings
-) {
-  if (is.null(trend_prediction)) {
-    return(invisible(FALSE))
+# Remove the outliers of each site and year, as in the paper.
+is_kept <- as.logical(stats::ave(daily$difference, daily$site, daily$year, FUN = is_within_fences))
+daily   <- daily[is_kept, ]
+
+draw_figure <- function() {
+  # All panels share the value axis: the range of the data with a margin of 8%.
+  value_range  <- range(daily$difference)
+  value_limits <- value_range + c(-0.08, 0.08) * diff(value_range)
+  sites        <- names(SITE_COLOURS)
+
+  # The outer margins are in text lines of 11.95 pixels.
+  layout(matrix(seq_along(sites), nrow = 2, byrow = TRUE))
+  par(mar = c(7, 7.6, 2.6, 1.8), oma = c(6.2, 1 + LEFT_SPACE / 11.95, 0.5, 0.5), mgp = c(2, 3, 0))
+  for (site_index in seq_along(sites)) {
+    site <- sites[site_index]
+    draw_panel(daily[daily$site == site, ], site, letters[site_index], value_limits)
   }
-  lines(
-    trend_prediction$year,
-    trend_prediction$fit,
-    col = site_colour,
-    lwd = settings$trend_lwd,
-    lty = 2
-  )
-  invisible(TRUE)
+
+  # Axis titles shared by the four panels, at positions in pixels.
+  title_x <- grconvertX(c(29, LEFT_SPACE + 1500), from = "device", to = "user")
+  title_y <- grconvertY(c(900, 1750), from = "device", to = "user")
+  text(title_x[1], title_y[1], labels = "MODIS\u2013VIIRS NDVI difference", srt = 90, cex = TITLE_CEX, xpd = NA)
+  text(title_x[2], title_y[2], labels = "Time", cex = TITLE_CEX, xpd = NA)
 }
 
-
-draw_annual_vioplot <- function(
-  values,
-  x_position,
-  fill_colour,
-  border_colour,
-  settings,
-  outlier_multiplier = OUTLIER_IQR_MULTIPLIER
-) {
-  finite_values <- values[is.finite(values)]
-  if (length(finite_values) == 0L) {
-    return(invisible(FALSE))
-  }
-  if (length(unique(finite_values)) < 2L) {
-    segments(
-      x0 = x_position - JITTER_HALF_WIDTH,
-      y0 = finite_values[1],
-      x1 = x_position + JITTER_HALF_WIDTH,
-      y1 = finite_values[1],
-      col = border_colour,
-      lwd = settings$violin_lwd
-    )
-    return(invisible(TRUE))
-  }
-
-  vioplot::vioplot(
-    finite_values,
-    at = x_position,
-    add = TRUE,
-    col = fill_colour,
-    border = border_colour,
-    lwd = settings$violin_lwd,
-    wex = settings$violin_wex,
-    drawRect = FALSE,
-    axes = FALSE,
-    names = NA,
-    range = outlier_multiplier
-  )
-
-  invisible(TRUE)
-}
-
-
-deterministic_jitter_offsets <- function(
-  n_values,
-  half_width = JITTER_HALF_WIDTH
-) {
-  if (n_values <= 1L) {
-    return(rep(0, n_values))
-  }
-  scaled <- ((seq_len(n_values) * 37L) %% 101L) / 100 - 0.5
-  scaled * 2 * half_width
-}
-
-
-plot_modis_viirs_annual_difference <- function(
-  daily_df,
-  output_file = file.path(
-    FIGURE_DIR,
-    "modis_viirs_annual_difference.png"
-  ),
-  filter_outliers = TRUE,
-  outlier_multiplier = OUTLIER_IQR_MULTIPLIER
-) {
-  axis_labels <- annual_difference_axis_labels()
-  plot_colours <- annual_difference_colours()
-  site_colours <- highlight_site_colours()
-  settings <- annual_difference_plot_settings()
-  if (!requireNamespace("vioplot", quietly = TRUE)) {
-    stop("The R package 'vioplot' is required.")
-  }
-
-  plot_df <- prepare_modis_viirs_annual_violin_data(
-    daily_df,
-    filter_outliers = filter_outliers,
-    outlier_multiplier = outlier_multiplier
-  )
-  if (nrow(plot_df) == 0L) {
-    stop("No finite daily MODIS-VIIRS differences are available for CPR, RIG, WHR, or YNC.")
-  }
-
-  plot_years <- sort(unique(plot_df$year))
-  y_range <- range(plot_df$delta_ndvi)
-  if (diff(y_range) == 0) {
-    y_range <- y_range + c(-0.01, 0.01)
-  } else {
-    y_range <- y_range + c(-1, 1) * diff(y_range) * 0.08
-  }
-  positions <- annual_violin_positions(plot_years)
-
-  png(
-    output_file,
-    width = 3000,
-    height = 1800
-  )
-  on.exit(dev.off(), add = TRUE)
-  layout(annual_panel_layout())
-  par(
-    family = "Arial",
-    mar = c(7.0, 7.6, 2.6, 1.8),
-    oma = c(6.2, 1, 0.5, 0.5),
-    mgp = settings$mgp,
-    cex.axis = settings$axis_cex,
-    cex.lab = settings$label_cex
-  )
-
-  for (site_index in seq_along(FOCAL_SITE_IDS)) {
-    site_id <- FOCAL_SITE_IDS[site_index]
-    site_colour <- site_colours[[site_id]]
-    site_df <- plot_df[
-      plot_df$siteid == site_id,
-      ,
-      drop = FALSE
-    ]
-    trend_metrics <- annual_site_trend_metrics(site_df)
-    trend_prediction <- annual_trend_prediction(site_df, plot_years)
-    plot(
-      NA,
-      xlim = range(plot_years) + c(-0.55, 0.55),
-      ylim = y_range,
-      xlab = NA,
-      ylab = axis_labels$y,
-      xaxt = "n",
-      cex.lab = settings$label_cex,
-      cex.axis = settings$axis_cex
-    )
-    axis(
-      1,
-      at = plot_years,
-      labels = plot_years,
-      cex.axis = settings$axis_cex
-    )
-    abline(
-      h = 0,
-      lty = 2,
-      lwd = settings$zero_lwd
-    )
-    draw_annual_trend_band(
-      trend_prediction,
-      site_colour
-    )
-
-    for (row_index in seq_len(nrow(positions))) {
-      position_row <- positions[row_index, ]
-      values <- site_df$delta_ndvi[
-        site_df$year == position_row$year
-      ]
-      draw_annual_vioplot(
-        values = values,
-        x_position = position_row$x,
-        fill_colour = plot_colours$violin_fill[site_index],
-        border_colour = site_colour,
-        settings = settings,
-        outlier_multiplier = outlier_multiplier
-      )
-      points(
-        position_row$x + deterministic_jitter_offsets(length(values)),
-        values,
-        pch = 21,
-        bg = plot_colours$jitter_fill[site_index],
-        col = plot_colours$jitter_border,
-        cex = settings$jitter_cex,
-        lwd = 1.3
-      )
-    }
-    draw_annual_trend_line(
-      trend_prediction,
-      site_colour,
-      settings = settings
-    )
-    legend(
-      "topleft",
-      legend = sprintf(
-        "(%s) %s",
-        letters[site_index],
-        site_id
-      ),
-      text.col = "black",
-      bty = "n",
-      cex = settings$panel_label_cex
-    )
-    legend(
-      "bottom",
-      legend = annual_metric_label(trend_metrics),
-      bty = "n",
-      cex = settings$metric_cex
-    )
-  }
-
-  invisible(output_file)
-}
-
-
-main <- function() {
-  input_file <- file.path(
-    COMPARISON_DIR,
-    "tower_daily_modis_viirs.csv"
-  )
-  if (!file.exists(input_file)) {
-    stop(
-      sprintf(
-        "Daily comparison CSV was not found: %s",
-        input_file
-      )
-    )
-  }
-  dir.create(
-    FIGURE_DIR,
-    recursive = TRUE,
-    showWarnings = FALSE
-  )
-  daily_df <- read.csv(
-    input_file,
-    stringsAsFactors = FALSE
-  )
-  if ("date" %in% names(daily_df)) {
-    daily_df$date <- as.Date(daily_df$date)
-  }
-  plot_modis_viirs_annual_difference(daily_df)
-}
-
-
-if (sys.nframe() == 0L) {
-  main()
-}
+save_png(
+  "figS08_modis_viirs_annual_difference.png",
+  width  = LEFT_SPACE + PLOT_WIDTH,
+  height = PLOT_HEIGHT,
+  draw   = draw_figure
+)

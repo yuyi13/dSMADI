@@ -1,108 +1,133 @@
 #!/usr/bin/env Rscript
-# Script: fig_a1_lon_transition.R
-# Objective: Reproduce the Australian dSMADI paper figure associated with fig_a1_lon_transition.R.
-# Author: Yi Yu
+# Script: figB1_lst_local_solar_time.R
+# Objective: Draw Fig. B1: Himawari-8 land surface temperature (LST) of 6 February 2016 at 00:00 UTC, the time difference between 00:00 UTC and 10:00 local solar time, and the LST composite at 10:00 local solar time.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2025-12-14
-# Last updated: 2026-08-25
-# Inputs: External processed dSMADI products documented in the script body.
-# Outputs: Publication figure files at paths documented in the script body.
-# Usage: Rscript 3_figure_scripts/au/fig_a1_lon_transition.R
-# Dependencies: R packages and external tools documented in the script body.
+# Last updated: 2026-12-22
+# Inputs: scripts/figures/source_data/figB1_lst_maps.tif; ancillary/australia_coastline.geojson
+# Outputs: scripts/figures/outputs/figB1_lst_local_solar_time.png
+# Usage: Rscript scripts/figures/figB1_lst_local_solar_time.R
+# Dependencies: R packages terra, viridisLite
 
-##################################################################
-# objective:   generate Himawari LST at 10 am solar time for Oz
-# author:      Yi Yu (yi.yu.phd@gmail.com)
-# last update: 2025-02-20
-# no runable code here, just for reference
-##################################################################
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+# R writes a space in the path of the script as ~+~.
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
+source(file.path(get_script_dir(), "composite_utils.R"))
 
-source('/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/functions/function_SetupForGraphics.R')
-library(terra)
-library(stringr)
-library(parallel)
-library(streamMetabolizer)
-library(lubridate)
-library(fields)
+# Size of the figure and position of the three maps, in pixels from the
+# top-left corner. The maps are 1.5 times as large as in the original PNG, so
+# its line widths are multiplied by the same factor.
+FIGURE_SIZE <- c(1813, 737)
+MAP_LEFT    <- c(4, 607, 1211)
+MAP_TOP     <- 43
+MAP_WIDTH   <- 598
+MAP_HEIGHT  <- 568
+LINE_SCALE  <- 1.5
 
-path2h8_lst      = '/datasets/work/d61-af-soilmoisture/work/SatelliteLST/ANU_calib_bom_cma/'
-path2h8_lst_10am = '/datasets/work/d61-af-soilmoisture/work/agri_drought/1_himawari_lst_10am_local/'
+# Text heights in pixels, expressed as cex of the 12-pixel base size: map
+# titles and note, tick labels and titles of the colour bars.
+TITLE_CEX <- 29 / 12
+LABEL_CEX <- 26 / 12
+KEY_CEX   <- 30 / 12
 
-DOI = seq(as.POSIXct('2016-01-01', tz='UTC'), as.POSIXct('2023-12-31', tz='UTC'), by='day')
+# Colour classes of the original maps: LST from 270 to 330 K and the time
+# difference from -1200 to 9600 seconds, both in 64 steps.
+LST_ZLIM     <- c(270, 330)
+TIME_ZLIM    <- c(-1200, 9600)
+MAP_COLOURS  <- temperature_ramp(64)
+TIME_COLOURS <- rev(viridisLite::viridis(64))
 
-# WA and SA/NT has different time zone
-# we should consider the convertion from local solar time to UTC
-# streamMetabolizer::convert_solartime_to_UTC
+# Colours of the published LST colour bar. They follow the ramp of the maps,
+# but were read from a picture of the first colour bar, so single colours
+# differ slightly from MAP_COLOURS.
+LST_KEY_COLOURS <- c(
+  "#FEFFFC", "#DFDEEE", "#C0BEDF", "#9F9CCE", "#817EBF", "#635EAF", "#453F9E", "#2C2192",
+  "#1D0A86", "#1C0985", "#1C0985", "#1C0986", "#1C0986", "#1C0986", "#1C0986", "#1C0986",
+  "#1C0A87", "#200C94", "#240FA3", "#2810B1", "#2C13C1", "#3116D1", "#3518DE", "#391BED",
+  "#3D21F6", "#4034F2", "#494FF3", "#566DF2", "#658AF5", "#76A9F7", "#89CAF8", "#9BE7FE",
+  "#A3F7EC", "#A4F5D4", "#A8F6B7", "#B1F79D", "#BCF882", "#CEF871", "#DEFA60", "#F1FB5B",
+  "#F7F658", "#F5EC55", "#F0E352", "#EDD74D", "#EACE4A", "#E7C246", "#E3B742", "#E1AD3F",
+  "#DE9F3B", "#D88B35", "#D67D30", "#D36E2B", "#D06028", "#D15625", "#D04E23", "#D14B23",
+  "#C64721", "#BA421E", "#AB3C1A", "#A13819", "#943316", "#882E14", "#7D2A11", "#73260F"
+)
 
-# Australian continent's longitude raster
-aus_time_mtx = matrix(NA, nrow=1750, ncol=2100)
+# Local mean solar time runs ahead of UTC by this many minutes per degree of
+# longitude (value of the R package streamMetabolizer, used for the LST
+# composites), so 00:00 UTC is 10:00 local solar time at 150.41 degrees east.
+MINUTES_PER_DEGREE <- 3.989
+MERIDIAN_10_AM     <- 150.41
 
-for (ll in 1:ncol(aus_time_mtx)) {
-
-    aus_lon      = 112.01 + 0.02 * (ll-1)
-    aus_utc_time = convert_solartime_to_UTC(as.POSIXct('2016-01-01 10:00:00', tz='UTC'), 
-                                            longitude=aus_lon, time.type='mean solar')
-    print(aus_utc_time)
-
-    aus_utc_seconds  = seconds(aus_utc_time)
-    aus_utc_baseline = seconds(as.POSIXct('2016-01-01 00:00:00', tz='UTC'))
-
-    aus_time_mtx[,ll] = aus_utc_seconds - aus_utc_baseline
+# Seconds after 00:00 UTC at which the local solar time is 10:00.
+seconds_to_10_am <- function(longitude) {
+  10 * 3600 - MINUTES_PER_DEGREE * 60 * longitude
 }
 
-aus_utc_rst = rast(aus_time_mtx, extent=ext(112,154,-45,-10), crs=PROJ_LATLON)
+# Draw one map with the coastline and the meridian at which 00:00 UTC is
+# 10:00 local solar time.
+draw_map <- function(layer, left, coastline, ...) {
+  open_box(c(left, left + MAP_WIDTH, MAP_TOP, MAP_TOP + MAP_HEIGHT), FIGURE_SIZE)
+  draw_layer(layer, ...)
+  terra::lines(coastline, lwd = LINE_SCALE)
+  abline(v = MERIDIAN_10_AM, col = "red", lty = "dashed", lwd = 2 * LINE_SCALE)
+}
 
-k = 37
+lst_maps  <- terra::rast(source_data_path("figB1_lst_maps.tif"))
+coastline <- read_coastline()
 
-# himawari lst data
-lst_utc_rst    = rast(paste0(path2h8_lst, format(DOI[k], '%Y/%m/%d/%Y%m%dT%H00-%H50_AHI_ANU_LSTv1.4.1_AusSubset_CloudMasked.nc')))[[1]]
-lst_10am_local = rast(paste0('/datasets/work/d61-af-soilmoisture/work/agri_drought/1_himawari_lst_10am_local/', format(DOI[k], '%Y%m%d_AHI_ANU_LSTv1.4.1_10am_local_mosaiced.tif')))
+# The time difference depends on longitude only, so it is computed here on
+# the grid of the LST maps.
+time_difference                <- terra::rast(lst_maps[[1]])
+terra::values(time_difference) <- seconds_to_10_am(terra::xFromCell(time_difference, seq_len(terra::ncell(time_difference))))
 
-lst_utc_rst[lst_utc_rst < 270] = 270; lst_utc_rst[lst_utc_rst > 330] = 330
-lst_10am_local[lst_10am_local < 270] = 270; lst_10am_local[lst_10am_local > 330] = 330
+draw_figure <- function() {
+  plot.new()
 
-png(paste0('/datasets/work/d61-af-soilmoisture/work/agri_drought/figures/h8_lon_transition.png'), width=1200, height=380)
+  draw_map(lst_maps[["lst_0000_utc"]], MAP_LEFT[1], coastline, col = MAP_COLOURS, zlim = LST_ZLIM)
+  draw_map(time_difference, MAP_LEFT[2], coastline, col = TIME_COLOURS, zlim = TIME_ZLIM)
+  draw_map(lst_maps[["lst_1000_local"]], MAP_LEFT[3], coastline, col = MAP_COLOURS, zlim = LST_ZLIM)
 
-m = cbind(1,2,3)
-layout(m); par(mar = c(0.2,0.2,0.2,0.2)) # (1=bottom, 2=left, 3=top, 4=right)
+  # Titles, the note on the meridian and the two colour bars.
+  open_overlay(FIGURE_SIZE)
+  text(
+    c(303, 906, 1509), 17,
+    labels = c(
+      "(a) Himawari-8 LST (00:00 UTC)",
+      "(b) Longitudinal time difference",
+      "(c) Himawari-8 LST (10:00 local solar time)"
+    ),
+    cex    = TITLE_CEX
+  )
+  text(
+    335, c(512, 541, 570),
+    labels = c(paste(MERIDIAN_10_AM, "\u00B0E"), "(where 00:00 UTC =", "10:00 local solar time)"),
+    adj    = c(1, 0.5),
+    cex    = TITLE_CEX,
+    col    = "red"
+  )
+  draw_arrow(549, 543, 351, 543, colour = "red", lwd = 4, head = 14.5)
 
-image(raster(lst_utc_rst), col=TemperatureRamp(64), zlim = c(270,330), xlab = NA, ylab = NA, xaxt='n', yaxt='n')
-addCoastLines(PROJ_LATLON, Colour='black')
-abline(v = 150.41, col='red', lty = 'dashed', lwd = 2)    # this is the longitude with exactly 00:00 UTC = 10:00 local solar time
-legend('topleft', legend=paste0('(', letters[1], ')'), bty='n', cex=2)
+  text(c(599, 1221), 642, labels = c("LST (K)", "Time difference (sec)"), cex = KEY_CEX)
+  draw_colour_bar(
+    x_range     = c(315, 882),
+    y_range     = c(669, 685),
+    colours     = LST_KEY_COLOURS,
+    zlim        = LST_ZLIM,
+    ticks       = seq(270, 330, by = 10),
+    cex         = LABEL_CEX,
+    tick_length = 16,
+    label_gap   = 38
+  )
+  draw_colour_bar(
+    x_range     = c(938, 1504),
+    y_range     = c(669, 685),
+    colours     = TIME_COLOURS,
+    zlim        = TIME_ZLIM,
+    ticks       = seq(0, 8000, by = 2000),
+    cex         = LABEL_CEX,
+    tick_length = 16,
+    label_gap   = 38
+  )
+}
 
-image(raster(aus_utc_rst), col=rev(viridis(64)), zlim = c(-1200,9600), xlab = NA, ylab = NA, xaxt='n', yaxt='n')
-addCoastLines(PROJ_LATLON, Colour='black')
-abline(v = 150.41, col='red', lty = 'dashed', lwd = 2)
-legend('topleft', legend=paste0('(', letters[2], ')'), bty='n', cex=2)
-
-image(raster(lst_10am_local), col=TemperatureRamp(64), zlim = c(270,330), xlab = NA, ylab = NA, xaxt='n', yaxt='n')
-addCoastLines(PROJ_LATLON, Colour='black')
-abline(v = 150.41, col='red', lty = 'dashed', lwd = 2)
-legend('topleft', legend=paste0('(', letters[3], ')'), bty='n', cex=2)
-
-dev.off()
-
-## legend
-
-png(paste0('/datasets/work/d61-af-soilmoisture/work/agri_drought/figures/legend.png'), width=1200, height=400)
-
-m = cbind(1,2)
-layout(m); par(mar = c(0.2,0.2,0.2,0.2)) # (1=bottom, 2=left, 3=top, 4=right)
-
-plot.new(); par(cex = 2)
-image.plot(legend.only = TRUE,                 # This tells R to draw only the legend
-           zlim         = c(270,330),          # Set the range of values
-           col          = TemperatureRamp(64), # Choose your color palette
-           horizontal   = TRUE,                # Make the legend horizontal
-           legend.mar   = 4,                   # Adjust space between plot and legend
-           legend.width = 1)                   # Control legend bar thickness
-
-plot.new(); par(cex = 2)
-image.plot(legend.only = TRUE,                 # This tells R to draw only the legend
-           zlim         = c(-1200,9600),       # Set the range of values
-           col          = rev(viridis(64)),    # Choose your color palette
-           horizontal   = TRUE,                # Make the legend horizontal
-           legend.mar   = 4,                   # Adjust space between plot and legend
-           legend.width = 1)                   # Control legend bar thickness
-
-dev.off()
+save_png("figB1_lst_local_solar_time.png", width = FIGURE_SIZE[1], height = FIGURE_SIZE[2], draw = draw_figure)

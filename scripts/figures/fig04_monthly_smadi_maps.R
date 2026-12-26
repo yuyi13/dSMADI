@@ -1,58 +1,43 @@
 #!/usr/bin/env Rscript
-# Script: fig_4_aus_pattern.R
-# Objective: Reproduce the Australian dSMADI paper figure associated with fig_4_aus_pattern.R.
-# Author: Yi Yu
+# Script: fig04_monthly_smadi_maps.R
+# Objective: Reproduce Fig. 4: monthly SMADI maps of Australia from January 2016 to December 2023, with the outline of the wheat-sheep zone.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2026-03-29
-# Last updated: 2026-08-25
-# Inputs: External processed dSMADI products documented in the script body.
-# Outputs: Publication figure files at paths documented in the script body.
-# Usage: Rscript 3_figure_scripts/au/fig_4_aus_pattern.R
-# Dependencies: R packages and external tools documented in the script body.
+# Last updated: 2026-12-22
+# Inputs: scripts/figures/source_data/fig04_monthly_smadi.tif; outlines in ancillary/
+# Outputs: scripts/figures/outputs/fig04_monthly_smadi_maps.png
+# Usage: Rscript scripts/figures/fig04_monthly_smadi_maps.R
+# Dependencies: R package terra
+# Plotting adapted from the original analysis code: fig_4_aus_pattern.R (processing archive).
 
-##################################################################
-# objective:   Figures for the analysis
-# author:      Yi Yu (yi.yu.phd@gmail.com)
-# last update: 2024-08-17
-# no runable code here, just for reference
-##################################################################
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+# R writes a space in the path of the script as ~+~.
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
+source(file.path(get_script_dir(), "australia_map_utils.R"))
 
-##################################################################
-# Fig. Continential SMADI for Australia
-##################################################################
-
-source('/g/data/ym05/github/yuyi13/dSMADI/2_experimental_scripts/au/functions/function_SetupForGraphics.R')
-library(terra)
-library(pals)
-
-path2smadi = '/g/data/ym05/agri_drought/1_smadi_aus_10amlocal_5km/monthly_logScaling/'
-aus_bound     = vect('/g/data/yx97/aus_bounds/aus_adm/AUS_adm0.shp')
-wheatbelt_shp = vect('/g/data/yx97/aus_bounds/grainbelt_bound/joined_belt.shp')
-
-# entire australia for the period of 2016-2023
-smadi_fl  = list.files(path2smadi, full.names=TRUE)
-
-png('/g/data/ym05/agri_drought/figures/aus_smadi_10am_local_logScaling_with_wheatbelt.png', width=5200, height=3200)
-
-m = rbind(c(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
-          c(13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24),
-          c(25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36),
-          c(37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48),
-          c(49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60),
-          c(61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72),
-          c(73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84),
-          c(85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96))
-
-layout(m); par(mar = c(0.2,0.2,0.2,0.2)) # (1=bottom, 2=left, 3=top, 4=right).
-
-for (k in 1:length(smadi_fl)){
-
-    # convert to raster object for plotting (I think it has a better display lol)
-    rst_doi = raster(smadi_fl[k])
-
-    image(rst_doi, col=rev(spectralRamp(64)), zlim=c(0,1),
-          xlab = NA, ylab = NA, xaxt='n', yaxt='n')
-    plot(aus_bound, add=TRUE)
-    plot(wheatbelt_shp, add=TRUE, border='red', lwd=6)
+# Key below the maps, at the positions of the published figure: the colour bar
+# on the left and the symbol of the wheat-sheep zone on the right.
+draw_key <- function() {
+  draw_monthly_colour_bar(
+    index_label = "SMADI",
+    label_x     = 625,
+    bar_x       = c(832, 2255),
+    zlim        = c(0, 1),
+    ticks       = seq(0, 1, by = 0.2),
+    tick_labels = sprintf("%.1f", seq(0, 1, by = 0.2))
+  )
+  text(3905, 95, labels = "Wheat-sheep zone (WSZ)", col = "red", cex = MONTHLY_TEXT_CEX)
+  rect(4552, 47, 4704, 144, border = "red", lwd = 18)
 }
 
-dev.off()
+monthly_smadi <- terra::rast(source_data_path("fig04_monthly_smadi.tif"))
+
+save_monthly_maps(
+  "fig04_monthly_smadi_maps.png",
+  maps      = monthly_smadi,
+  zlim      = c(0, 1),
+  draw_key  = draw_key,
+  coastline = read_australian_coastline(),
+  zone      = read_wheat_sheep_zone()
+)

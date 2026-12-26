@@ -1,367 +1,142 @@
 #!/usr/bin/env Rscript
-# Script: fig_13_spatial_var_vioplot.R
-# Objective: Create per-site climatology histograms and rescaled spatial variability half-violin/boxplots for dSMADI and ESI.
-# Author: Yi Yu
+# Script: fig08_spatial_variability_rainclouds.R
+# Objective: Reproduce Fig. 8 of the dSMADI paper: raincloud plots of the spatial variability of the dSMADI and ESI climatologies at the 12 OzFlux sites, each index rescaled by its range over the 12 sites.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2026-01-27
-# Last updated: 2026-08-25
-# Inputs: /g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv and per-site GeoTIFFs in /g/data/ym05/agri_drought/5_spatial_stats/spatial_var_local
-# Outputs: PNG figures in /g/data/ym05/agri_drought/figures
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/au/fig_13_spatial_var_vioplot.R
-# Dependencies: R packages terra, ggsci, vioplot
+# Last updated: 2026-12-22
+# Inputs: scripts/figures/source_data/fig08_{violin_outlines,point_sample,box_statistics}.csv
+# Outputs: scripts/figures/outputs/fig08_spatial_variability_rainclouds.png
+# Usage: Rscript scripts/figures/fig08_spatial_variability_rainclouds.R
+# Dependencies: base R
+# Plotting adapted from the original analysis code: fig_13_spatial_var_vioplot.R (processing archive).
 
-suppressPackageStartupMessages({
-    library(terra)
-    library(ggsci)
-    library(vioplot)
-})
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+# R writes a space in the path of the script as ~+~.
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
 
-## -------------------------------------------------
-## CONFIG (match spatial_variability_v3.R outputs)
-## -------------------------------------------------
-sites_csv       <- "/g/data/ym05/github/yuyi13/dSMADI/0_ancillary/au/0_study_sites.csv"
-spatial_var_dir = "/g/data/ym05/agri_drought/5_spatial_stats/spatial_var_local"
+# Geometry in pixels. The 12 panels keep the size of the original picture
+# (1800 x 1400 pixels), so that the original text sizes and line widths apply
+# unchanged. The strips hold the axis titles that were added in PowerPoint for
+# the paper.
+PANELS_WIDTH  <- 1800
+PANELS_HEIGHT <- 1400
+LEFT_STRIP    <- 58
+BOTTOM_STRIP  <- 57
 
-fig_out_dir    = "/g/data/ym05/agri_drought/figures"
+# Text size of the axis titles, relative to the base size that layout() sets
+# for three or more rows.
+STRIP_TEXT_CEX <- 5.27
 
-png_hist       = file.path(fig_out_dir, "climatology_distribution_12sites.png")
-png_violin     = file.path(fig_out_dir, "climatology_SD_violin_12sites.png")
+# Horizontal positions: the straight side of each half-violin, the direction in
+# which it opens, and the centre of each box plot. The point cloud lies behind
+# the box plot.
+INDICES     <- c("dSMADI", "ESI")
+VIOLIN_AT   <- c(dSMADI = 1, ESI = 2)
+VIOLIN_SIDE <- c(dSMADI = -1, ESI = 1)
+BOX_AT      <- c(dSMADI = 1.18, ESI = 1.82)
 
-## Colors (NEJM palette as in your example)
-SCICOL = pal_nejm("default", alpha = 0.4)(8)
-COL_CLIM = COL_SD = SCICOL[1:2]  ## for climatology distributions and SD violin plots
-COL_VIOLIN_BORDER = "grey80"
-COL_BOXPLOT_BORDER <- "grey20"
+# NEJM colours, 40% opaque in the violins and 30% opaque in the points.
+VIOLIN_COLOURS <- c(
+  dSMADI = grDevices::adjustcolor(NEJM_COLOURS[["red"]], alpha.f = 0.4),
+  ESI    = grDevices::adjustcolor(NEJM_COLOURS[["blue"]], alpha.f = 0.4)
+)
+POINT_COLOURS <- c(
+  dSMADI = grDevices::adjustcolor(NEJM_COLOURS[["red"]], alpha.f = 0.3),
+  ESI    = grDevices::adjustcolor(NEJM_COLOURS[["blue"]], alpha.f = 0.3)
+)
 
-JITTER_AMOUNT          <- 0.12
-JITTER_SAMPLE_FRACTION <- 0.0005
-JITTER_ALPHA           <- 0.3
-JITTER_CEX             <- 3
-JITTER_LWD             <- 1.0
-JITTER_SEED            <- 13
-
-VIOLIN_WIDTH  <- 1
-BOX_OFFSET    <- 0.18
-BOX_WIDTH     <- 0.25
-BOX_LTY       <- 1
-BOX_LWD       <- 4
-
-## -------------------------------------------------
-## Helpers
-## -------------------------------------------------
-read_vals_safe = function(path) {
-    if (!file.exists(path)) return(numeric(0))
-    v = try(values(rast(path))[,1], silent = TRUE)
-    if (inherits(v, "try-error")) return(numeric(0))
-    v
+# Draw one half-violin from its outline: the density curve on the outer side
+# and a straight line on the inner side.
+draw_half_violin <- function(outline, index) {
+  curve_x <- VIOLIN_AT[[index]] + VIOLIN_SIDE[[index]] * outline$half_width
+  line_x  <- rep(VIOLIN_AT[[index]], nrow(outline))
+  polygon(
+    c(curve_x, line_x),
+    c(outline$value, rev(outline$value)),
+    col    = VIOLIN_COLOURS[[index]],
+    border = "grey80",
+    lwd    = 3
+  )
 }
 
-range_or_na = function(x) {
-    x = x[is.finite(x)]
-    if (!length(x)) return(c(NA_real_, NA_real_))
-    range(x, na.rm = TRUE)
+# Draw one box plot from its five statistics: whiskers at most 1.5 times the
+# interquartile range beyond the quartiles, without outliers.
+draw_box_plot <- function(statistics, index) {
+  five_numbers <- unlist(statistics[, c("lower_whisker", "lower_hinge", "median", "upper_hinge", "upper_whisker")])
+  bxp(
+    list(stats = matrix(five_numbers, ncol = 1), n = statistics$n_pixels, names = ""),
+    at        = BOX_AT[[index]],
+    add       = TRUE,
+    axes      = FALSE,
+    outline   = FALSE,
+    boxfill   = NA,
+    border    = "grey20",
+    boxwex    = 0.25,
+    staplewex = 0.8,
+    whisklty  = 1,
+    boxlwd    = 4,
+    whisklwd  = 4,
+    staplelwd = 4,
+    medlwd    = 4
+  )
 }
 
-rescale_to_unit = function(x, value_range) {
-    x = x[is.finite(x)]
-    if (!length(x)) return(numeric(0))
-    if (any(!is.finite(value_range))) return(rep(0.5, length(x)))
-    if (isTRUE(all.equal(value_range[1], value_range[2]))) return(rep(0.5, length(x)))
-    (x - value_range[1]) / (value_range[2] - value_range[1])
+outlines   <- utils::read.csv(source_data_path("fig08_violin_outlines.csv"), stringsAsFactors = FALSE)
+points_all <- utils::read.csv(source_data_path("fig08_point_sample.csv"), stringsAsFactors = FALSE)
+box_stats  <- utils::read.csv(source_data_path("fig08_box_statistics.csv"), stringsAsFactors = FALSE)
+sites      <- unique(box_stats$site)
+
+# Rows of one table that belong to one site and one index.
+select_rows <- function(table, site, index) {
+  table[table$site == site & table$index == index, ]
 }
 
-sample_for_jitter <- function(x, fraction = JITTER_SAMPLE_FRACTION) {
-    x = x[is.finite(x)]
-    if (!length(x)) return(x)
+# Draw one site: violins first, then the points, and the box plots on top so
+# that their lines stay visible.
+draw_panel <- function(site, panel_label) {
+  plot(NA, xlim = c(0.5, 2.5), ylim = c(0, 1), axes = FALSE, xlab = "", ylab = "")
 
-    # Preserve a visible overlay for small datasets while sampling approximately
-    # the requested fraction from larger rasters.
-    sample_n <- max(1L, ceiling(length(x) * fraction))
-    x[sample.int(length(x), sample_n)]
-}
-
-set_color_alpha <- function(color, alpha) {
-  rgb_values <- col2rgb(color, alpha = FALSE) / 255
-
-  rgb(red   = rgb_values[1],
-      green = rgb_values[2],
-      blue  = rgb_values[3],
-      alpha = alpha)
-}
-
-draw_dashed_boxplot <- function(x, at) {
-  x <- x[is.finite(x)]
-  if (!length(x)) {
-    return(invisible(NULL))
+  for (index in INDICES) {
+    draw_half_violin(select_rows(outlines, site, index), index)
+  }
+  for (index in INDICES) {
+    cloud <- select_rows(points_all, site, index)
+    points(cloud$x, cloud$value, pch = 21, bg = POINT_COLOURS[[index]], col = "grey80", cex = 3, lwd = 1)
+  }
+  for (index in INDICES) {
+    draw_box_plot(select_rows(box_stats, site, index), index)
   }
 
-  boxplot(x,
-          at = at,
-          add = TRUE,
-          axes = FALSE,
-          outline = FALSE,
-          col = NA,
-          border = COL_BOXPLOT_BORDER,
-          boxwex = BOX_WIDTH,
-          staplewex = 0.8,
-          boxlty = BOX_LTY,
-          whisklty = BOX_LTY,
-          staplelty = BOX_LTY,
-          medlty = BOX_LTY,
-          boxlwd = BOX_LWD,
-          whisklwd = BOX_LWD,
-          staplelwd = BOX_LWD,
-          medlwd = BOX_LWD)
-
-  invisible(NULL)
+  axis(1, at = VIOLIN_AT, labels = INDICES, cex.axis = 4)
+  axis(2, at = c(0, 0.95), labels = c("Low", "High"), las = 3, cex.axis = 3.5)
+  legend("topleft", legend = panel_label, cex = 4, bty = "n")
+  box(lwd = 1)
 }
 
-## Given two numeric vectors, draw aligned histograms
-plot_two_hists = function(x, y,
-                          xlab = "",
-                          xlim = NULL,
-                          breaks = 30,
-                          col1 = COL_CLIM[1],
-                          col2 = COL_CLIM[2],
-                          cex_axis = 1.6) {
+draw_figure <- function() {
+  panel_ids <- matrix(seq_along(sites) + 2, nrow = 3, byrow = TRUE)
+  layout(
+    cbind(c(1, 1, 1, 0), rbind(panel_ids, 2)),
+    widths  = c(LEFT_STRIP, rep(PANELS_WIDTH / 4, 4)),
+    heights = c(rep(PANELS_HEIGHT / 3, 3), BOTTOM_STRIP)
+  )
 
-    allv = c(x, y)
-    if (length(allv) == 0 || all(is.na(allv))) {
-        plot.new()
-        text(0.5, 0.5, "No data", cex = 1.5)
-        return(invisible(NULL))
-    }
-    allv = allv[is.finite(allv)]
-    if (length(allv) == 0) {
-        plot.new()
-        text(0.5, 0.5, "No finite data", cex = 1.5)
-        return(invisible(NULL))
-    }
+  # Axis titles shared by the 12 panels.
+  open_strip(LEFT_STRIP, PANELS_HEIGHT)
+  text(23, PANELS_HEIGHT / 2, labels = "Spatial variability", srt = 90, cex = STRIP_TEXT_CEX)
+  open_strip(PANELS_WIDTH, BOTTOM_STRIP)
+  text(PANELS_WIDTH / 2, 37, labels = "Indices", cex = STRIP_TEXT_CEX)
 
-    brk = seq(min(allv, na.rm = TRUE), max(allv, na.rm = TRUE), length.out = breaks + 1)
-    h1  = hist(x, breaks = brk, plot = FALSE, include.lowest = TRUE, right = FALSE)
-    h2  = hist(y, breaks = brk, plot = FALSE, include.lowest = TRUE, right = FALSE)
-
-    ymax = max(h1$counts, h2$counts, na.rm = TRUE)
-    if (is.null(xlim)) xlim = range(allv, na.rm = TRUE)
-
-    hist(x,
-         breaks = brk,
-         main = "", xlab = "", ylab = "",
-         xlim = xlim,
-         ylim = c(0, ymax * 1.08),
-         col  = col1, border = NA,
-         cex.axis = cex_axis,
-         freq = TRUE)
-    hist(y,
-         breaks = brk,
-         add = TRUE,
-         col = col2, border = NA,
-         freq = TRUE)
-
-    mtext(xlab, side = 1, line = 2.4, cex = 1.4)
-    box()
+  par(mar = c(5, 5.5, 0.5, 2), mgp = c(2, 2.5, 0))
+  for (site_index in seq_along(sites)) {
+    draw_panel(sites[site_index], panel_label = sprintf("(%s) %s", letters[site_index], sites[site_index]))
+  }
 }
 
-## -------------------------------------------------
-## Load site list (accepts site name + siteid columns)
-## -------------------------------------------------
-sites_df = read.csv(sites_csv, stringsAsFactors = FALSE, check.names = FALSE)
-if (!nrow(sites_df)) stop("Sites CSV is empty.")
-
-colnames_lower = tolower(colnames(sites_df))
-site_col =
-    if ("site" %in% colnames_lower)        colnames(sites_df)[which(colnames_lower == "site")[1]] else
-    if ("sitename" %in% colnames_lower)    colnames(sites_df)[which(colnames_lower == "sitename")[1]] else
-    if ("name" %in% colnames_lower)        colnames(sites_df)[which(colnames_lower == "name")[1]] else
-    stop("No site/sitename/name column found in sites CSV.")
-
-sitename_vec = sites_df[[site_col]]
-siteid_col =
-    if ("siteid" %in% colnames_lower)      colnames(sites_df)[which(colnames_lower == "siteid")[1]] else
-    stop("No siteid column found in sites CSV.")
-
-siteid_vec = sites_df[[siteid_col]]
-if (length(sitename_vec) < 12) warning("Fewer than 12 sites in CSV; plotting whatever is available.")
-
-## -------------------------------------------------
-## FIGURE 1: Climatology distributions per site (3x4 + legend row)
-## -------------------------------------------------
-png(png_hist, width = 1600, height = 1400)
-layout_mat = rbind(c(1, 2, 3, 4),
-                   c(5, 6, 7, 8),
-                   c(9,10,11,12),
-                   c(0,13,13, 0))
-layout(layout_mat, heights = c(1,1,1,0.28))
-par(mar = c(2.2, 4.5, 0.6, 1.5), mgp = c(2.4, 0.9, 0), family = "Arial")
-
-for (i_num in seq_len(min(12, length(sitename_vec)))) {
-
-    sitename = as.character(sitename_vec[i_num])
-    siteid   = as.character(siteid_vec[i_num])
-    site_dir = file.path(spatial_var_dir, sitename)
-
-    r_dsmadi_path = file.path(site_dir, "dSMADI_climatology_median.tif")
-    r_esi_path    = file.path(site_dir, "ESI_climatology_median.tif")
-
-    v1 = read_vals_safe(r_dsmadi_path)
-    v2 = read_vals_safe(r_esi_path)
-
-    v1 = v1[is.finite(v1)]
-    v2 = v2[is.finite(v2)]
-
-    ## Match your example’s visual style (set a sensible xlim; adjust if your ranges differ)
-    plot_two_hists(v1, v2,
-                   xlab = "",
-                   xlim = range(c(v1, v2), na.rm = TRUE),
-                   breaks = 30,
-                   col1 = COL_CLIM[1],
-                   col2 = COL_CLIM[2],
-                   cex_axis = 1.6)
-
-    ## Panel tag like "(a) Yanco"
-    tag_cex = if (i_num %in% c(3, 11)) 1.4 else 1.6
-    legend("topleft",
-           legend = paste0("(", letters[i_num], ") ", siteid),
-           bty = "n", cex = tag_cex)
-}
-
-## Legend row
-par(mar = c(1, 1, 0, 1))
-plot(1, type = "n", axes = FALSE, xlab = "", ylab = "",
-     xlim = c(0, 1), ylim = c(0, 1))
-legend("center",
-       legend = c("dSMADI (median climatology)", "ESI (median climatology)"),
-       fill   = COL_CLIM,
-       border = "black",
-       bty    = "n",
-       cex    = 1.6,
-       horiz  = TRUE)
-dev.off()
-
-## -------------------------------------------------
-## FIGURE 2: SD violin plots per site (grouped by metric)
-## -------------------------------------------------
-
-sd_list = lapply(seq_along(sitename_vec), function(i) {
-    sitename = sitename_vec[i]
-    site_dir = file.path(spatial_var_dir, sitename)
-
-    d_sd_file = list.files(site_dir, pattern = "^dSMADI_clim_SD_.*\\.tif$", full.names = TRUE)
-    e_sd_file = list.files(site_dir, pattern = "^ESI_clim_SD_.*\\.tif$",    full.names = TRUE)
-
-    d_vals = if (length(d_sd_file)) read_vals_safe(d_sd_file[1]) else numeric(0)
-    e_vals = if (length(e_sd_file)) read_vals_safe(e_sd_file[1]) else numeric(0)
-
-    list(site = sitename, siteid = as.character(siteid_vec[i]), dSMADI = d_vals, ESI = e_vals)
-})
-
-# Calculate global min/max across all sites for each metric to enable consistent rescaling
-dsmadi_range = range_or_na(unlist(lapply(sd_list, `[[`, "dSMADI"), use.names = FALSE))
-esi_range    = range_or_na(unlist(lapply(sd_list, `[[`, "ESI"),    use.names = FALSE))
-
-sd_list = lapply(sd_list, function(site_dat) {
-    site_dat$dSMADI_scaled = rescale_to_unit(site_dat$dSMADI, dsmadi_range)
-    site_dat$ESI_scaled    = rescale_to_unit(site_dat$ESI, esi_range)
-    site_dat
-})
-
-png(png_violin, width = 1800, height = 1400)
-layout(matrix(1:12, nrow = 3, byrow = TRUE))
-par(mar = c(5, 5.5, 0.5, 2))  # Standard margins for data plots
-par(family = "Arial")
-
-# Make both point selection and horizontal jitter reproducible.
-set.seed(JITTER_SEED)
-
-for (i in seq_along(sd_list)) {
-
-    par(mgp = c(2, 2.5, 0))
-
-    site_dat = sd_list[[i]]
-
-    if (length(site_dat$dSMADI_scaled) == 0 && length(site_dat$ESI_scaled) == 0) {
-        plot.new()
-        text(0.5, 0.5, paste(site_dat$site, "\nNo data"))
-        next
-    }
-
-    ylim_use = c(0, 1)
-
-    dsmadi_at     <- 1
-    esi_at        <- 2
-    dsmadi_box_at <- dsmadi_at + BOX_OFFSET
-    esi_box_at    <- esi_at - BOX_OFFSET
-
-    plot(NA,
-         type = "n",
-         xlim = c(0.5, 2.5),
-         ylim = ylim_use,
-         axes = FALSE,
-         frame.plot = FALSE,
-         xlab = "",
-         ylab = "")
-
-    if (length(site_dat$dSMADI_scaled)) {
-        vioplot(site_dat$dSMADI_scaled,
-                at = dsmadi_at,
-                side = "left",
-                add = TRUE,
-                axes = FALSE,
-                frame.plot = FALSE,
-                drawRect = FALSE,
-                col = COL_SD[1],
-                border = COL_VIOLIN_BORDER,
-                lwd = 3,
-                wex = VIOLIN_WIDTH)
-    }
-
-    if (length(site_dat$ESI_scaled)) {
-        vioplot(site_dat$ESI_scaled,
-                at = esi_at,
-                side = "right",
-                add = TRUE,
-                axes = FALSE,
-                frame.plot = FALSE,
-                drawRect = FALSE,
-                col = COL_SD[2],
-                border = COL_VIOLIN_BORDER,
-                lwd = 3,
-                wex = VIOLIN_WIDTH)
-    }
-
-    dsmadi_jitter <- sample_for_jitter(site_dat$dSMADI_scaled)
-    esi_jitter    <- sample_for_jitter(site_dat$ESI_scaled)
-    jitter_border <- COL_VIOLIN_BORDER
-
-    if (length(dsmadi_jitter)) {
-        points(jitter(rep(dsmadi_box_at, length(dsmadi_jitter)), amount = JITTER_AMOUNT),
-               dsmadi_jitter,
-               pch = 21,
-               bg = set_color_alpha(COL_SD[1], JITTER_ALPHA),
-               col = jitter_border,
-               cex = JITTER_CEX,
-               lwd = JITTER_LWD)
-    }
-    if (length(esi_jitter)) {
-        points(jitter(rep(esi_box_at, length(esi_jitter)), amount = JITTER_AMOUNT),
-               esi_jitter,
-               pch = 21,
-               bg = set_color_alpha(COL_SD[2], JITTER_ALPHA),
-               col = jitter_border,
-               cex = JITTER_CEX,
-               lwd = JITTER_LWD)
-    }
-
-    # Draw summary statistics last so the bold dashed lines remain above points.
-    draw_dashed_boxplot(site_dat$dSMADI_scaled, dsmadi_box_at)
-    draw_dashed_boxplot(site_dat$ESI_scaled, esi_box_at)
-
-    axis(1, at = c(dsmadi_at, esi_at), labels = c("dSMADI", "ESI"), cex.axis = 4)
-    axis(2, at = c(0, 0.95), labels = c("Low", "High"), las = 3, cex.axis = 3.5)
-    legend("topleft", legend = paste0("(", letters[i], ") ", site_dat$siteid), cex = 4, bty = "n")
-
-    box(lwd = 1)
-}
-
-dev.off()
-message("Saved SD violin plot figure: ", png_violin)
+save_png(
+  "fig08_spatial_variability_rainclouds.png",
+  width  = LEFT_STRIP + PANELS_WIDTH,
+  height = PANELS_HEIGHT + BOTTOM_STRIP,
+  draw   = draw_figure
+)

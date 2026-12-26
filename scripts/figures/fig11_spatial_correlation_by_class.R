@@ -1,226 +1,184 @@
 #!/usr/bin/env Rscript
-# Script: fig_12_spatial_cor.R
-# Objective: Plot dual-panel spatial correlation barplots for full and zoomed extents with consistent class ordering.
-# Author: Yi Yu (yi.yu.phd@gmail.com)
+# Script: fig11_spatial_correlation_by_class.R
+# Objective: Reproduce Fig. 11 of the dSMADI paper: signed spatial Spearman correlation (R) between weekly dSMADI and ECOSTRESS ESI in 31 scenes between 2018 and 2023 for rainfed cropland, irrigated cropland and non-crop land over (a) the YNC tile and (b) the irrigation window titled CIA, with the austral seasons shaded.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-03-18
-# Last updated: 2026-08-25
-# Inputs: spatial_correlations_by_date_and_class_full.csv; spatial_correlations_by_date_and_class_zoomed.csv.
-# Outputs: /g/data/ym05/agri_drought/figures/SMADI_local/spatial_correlation_dual_panel.png; console summary statistics.
-# Usage: Rscript /g/data/ym05/github/yuyi13/dSMADI/3_figure_scripts/au/fig_12_spatial_cor.R
-# Dependencies: R packages ggsci; base R graphics and stats.
+# Last updated: 2026-12-22
+# Inputs: scripts/figures/source_data/fig11_spatial_correlations_by_class.csv
+# Outputs: scripts/figures/outputs/fig11_spatial_correlation_by_class.png
+# Usage: Rscript scripts/figures/fig11_spatial_correlation_by_class.R
+# Dependencies: base R
+# Plotting adapted from the original analysis code: 24_fig11_signed_spatial.R (processing archive).
 
-# Load required libraries
-library(ggsci)
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
+# R writes a space in the path of the script as ~+~.
+script_file <- gsub("~+~", " ", script_file, fixed = TRUE)
+source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
+source(file.path(get_script_dir(), "raincloud_utils.R"))
 
-# Set color palette and plotting order
-SCICOL = pal_nejm('default', alpha=0.5)(8)
-class_order = c('rainfed', 'irrigated', 'non_crop')
-class_colors = c(
-    rainfed = SCICOL[1],
-    irrigated = SCICOL[2],
-    non_crop = SCICOL[7]
+# Size and resolution of the original picture; the resolution sets the size of
+# all text and lines.
+DEVICE_WIDTH  <- 2800
+DEVICE_HEIGHT <- 1790
+DEVICE_RES    <- 200
+
+# Text sizes: axis labels, dates and keys of the original picture, and the
+# panel titles and axis titles that were 18-point text boxes on the slide.
+AXIS_TEXT_CEX  <- 1.25
+SLIDE_TEXT_CEX <- 1.84
+
+# Cropland classes with their colours at half opacity.
+CLASS_LABELS  <- c(rainfed = "Rainfed", irrigated = "Irrigated", non_crop = "Non-crop")
+CLASS_COLOURS <- c(
+  rainfed   = with_alpha(NEJM_COLOURS[["red"]], 0.5),
+  irrigated = with_alpha(NEJM_COLOURS[["blue"]], 0.5),
+  non_crop  = with_alpha(NEJM_COLOURS[["yellow"]], 0.5)
 )
-class_legend_labels = c(
-    rainfed = 'Rainfed',
-    irrigated = 'Irrigated',
-    non_crop = 'Non-crop'
+
+# Shading of the austral seasons; autumn and spring share one shading.
+SEASON_LABELS <- c(
+  summer     = "Summer (Dec\u2013Feb)",
+  transition = "Autumn or spring (Mar\u2013May, Sep\u2013Nov)",
+  winter     = "Winter (Jun\u2013Aug)"
+)
+SEASON_COLOURS <- c(
+  summer     = with_alpha(NEJM_COLOURS[["orange"]], 0.16),
+  transition = with_alpha(NEJM_COLOURS[["green"]], 0.11),
+  winter     = with_alpha(NEJM_COLOURS[["slate"]], 0.26)
 )
 
-# Read both spatial correlation datasets
-data_full = read.csv('/g/data/ym05/agri_drought/8_cropland_spatial_cor_v2/spatial_correlations_by_date_and_class_full.csv', stringsAsFactors = FALSE)
-data_zoomed = read.csv('/g/data/ym05/agri_drought/8_cropland_spatial_cor_v2/spatial_correlations_by_date_and_class_zoomed.csv', stringsAsFactors = FALSE)
+# Season of each date, as a name of SEASON_LABELS.
+season_of <- function(dates) {
+  month_number <- as.integer(format(dates, "%m"))
+  ifelse(month_number %in% c(12, 1, 2), "summer", ifelse(month_number %in% 6:8, "winter", "transition"))
+}
 
-# Function to process data for plotting
-process_data = function(data, filter_irrigated = TRUE) {
-    # Filter to exclude the combined class summary and keep only valid classes
-    plot_data = data[data$irrigation_class != 999 & !is.na(data$abs_spearman_correlation), ]
+# Dates as "03 Aug 2018", with English month names in every locale.
+date_label <- function(dates) {
+  paste(format(dates, "%d"), month.abb[as.integer(format(dates, "%m"))], format(dates, "%Y"))
+}
 
-    if (filter_irrigated) {
-        # Filter dates where irrigated class has > 1e5 pixels
-        irrigated_data = plot_data[plot_data$class_label == 'irrigated', ]
-        valid_dates = irrigated_data$date[irrigated_data$n_pixels > 1e5]
-        plot_data = plot_data[plot_data$date %in% valid_dates, ]
+# Correlations of one region as a matrix with a row per class and a column per
+# scene.
+to_matrix <- function(region_df, classes, dates) {
+  cell_id <- outer(classes, as.character(dates), paste)
+  matrix(
+    region_df$rho_full[match(cell_id, paste(region_df$class_label, region_df$date))],
+    nrow     = length(classes),
+    dimnames = list(classes, date_label(dates))
+  )
+}
+
+# One panel: a group of bars per scene over the shaded seasons.
+draw_panel <- function(correlations, seasons, title, show_dates) {
+  # The plot region spans the scene bands exactly, without a blank strip beside
+  # the first and the last scene.
+  no_names  <- rep("", ncol(correlations))
+  bar_x     <- barplot(correlations, beside = TRUE, plot = FALSE)
+  scene_x   <- colMeans(bar_x)
+  half_band <- (scene_x[2] - scene_x[1]) / 2
+  x_limits  <- c(scene_x[1] - half_band, scene_x[length(scene_x)] + half_band)
+
+  # The first call only sets up the coordinates, so that the shading and the
+  # grid lines lie behind the bars.
+  barplot(
+    correlations,
+    beside    = TRUE,
+    col       = NA,
+    border    = NA,
+    xlim      = x_limits,
+    ylim      = c(-0.8, 0.8),
+    xaxs      = "i",
+    yaxt      = "n",
+    names.arg = no_names,
+    ylab      = ""
+  )
+  usr <- par("usr")
+
+  # Each run of scenes of the same season is shaded as one rectangle.
+  for (season in names(SEASON_COLOURS)) {
+    runs       <- rle(seasons == season)
+    run_ends   <- cumsum(runs$lengths)
+    run_starts <- run_ends - runs$lengths + 1
+    for (run in which(runs$values)) {
+      rect(
+        scene_x[run_starts[run]] - half_band, usr[3], scene_x[run_ends[run]] + half_band, usr[4],
+        col    = SEASON_COLOURS[[season]],
+        border = NA
+      )
     }
+  }
+  abline(h = seq(-0.8, 0.8, 0.2), col = "grey88", lwd = 0.6)
 
-    # Convert date to text format for x-axis (dd Mon yyyy format)
-    plot_data$date_text = format(as.Date(plot_data$date), '%d %b %Y')
+  barplot(
+    correlations,
+    beside    = TRUE,
+    col       = CLASS_COLOURS[rownames(correlations)],
+    border    = BOX_COLOUR,
+    yaxt      = "n",
+    names.arg = no_names,
+    add       = TRUE,
+    lwd       = 0.6
+  )
+  segments(x_limits[1], 0, x_limits[2], 0, col = BOX_COLOUR, lend = 1)
+  minus_axis(2, seq(-0.8, 0.8, 0.4))
+  if (show_dates) {
+    text(scene_x, usr[3] - 0.06, colnames(correlations), srt = 45, adj = c(1, 1), xpd = NA, cex = AXIS_TEXT_CEX * 0.9)
+  }
 
-    return(plot_data)
+  # Panel title and axis title at their positions on the slide: the title starts
+  # at the left edge of the panel, 31 pixels above it, and the axis title is
+  # centred on the panel, 110 pixels to its left.
+  pixel_x <- diff(grconvertX(c(0, 1) / DEVICE_WIDTH, "ndc", "user"))
+  pixel_y <- diff(grconvertY(c(0, 1) / DEVICE_HEIGHT, "ndc", "user"))
+  text(usr[1], usr[4] + 31 * pixel_y, title, adj = c(0, 0), xpd = NA, cex = SLIDE_TEXT_CEX)
+  text(usr[1] - 110 * pixel_x, mean(usr[3:4]), "R", srt = 90, adj = c(0.5, 0), xpd = NA, cex = SLIDE_TEXT_CEX)
 }
 
-# Function to create correlation matrix
-create_correlation_matrix = function(plot_data) {
-    # Get unique dates in chronological order
-    unique_dates = unique(plot_data$date_text)
+# One row of the keys below the panels: a title and swatches that are spaced by
+# the widths of their labels.
+draw_key_row <- function(y, title, labels, colours, border) {
+  cap_height <- strheight("X", cex = AXIS_TEXT_CEX)
+  text(0, y, title, adj = c(0, 0.5), cex = AXIS_TEXT_CEX)
 
-    # Reorder classes explicitly for plotting while keeping only available classes
-    class_mapping = unique(plot_data[, c('irrigation_class', 'class_label')])
-    unique_classes = class_order[class_order %in% class_mapping$class_label]
-
-    n_classes = length(unique_classes)
-    n_dates = length(unique_dates)
-
-    # Create matrix for barplot (rows = classes, columns = dates)
-    correlation_matrix = matrix(NA, nrow = n_classes, ncol = n_dates)
-    rownames(correlation_matrix) = unique_classes
-    colnames(correlation_matrix) = unique_dates
-
-    # Fill the matrix
-    for (i in 1:nrow(plot_data)) {
-        date_idx = which(unique_dates == plot_data$date_text[i])
-        class_idx = which(unique_classes == plot_data$class_label[i])
-        correlation_matrix[class_idx, date_idx] = plot_data$abs_spearman_correlation[i]
-    }
-
-    return(list(matrix = correlation_matrix,
-                unique_dates = unique_dates,
-                unique_classes = unique_classes))
+  x <- 0.19
+  for (k in seq_along(labels)) {
+    rect(x, y - 0.6 * cap_height, x + 0.022, y + 0.6 * cap_height, col = colours[k], border = border)
+    text(x + 0.03, y, labels[k], adj = c(0, 0.5), cex = AXIS_TEXT_CEX)
+    x <- x + 0.03 + strwidth(labels[k], cex = AXIS_TEXT_CEX) + 0.035
+  }
 }
 
-# Process both datasets
-plot_data_full = process_data(data_full, filter_irrigated = TRUE)
-plot_data_zoomed = process_data(data_zoomed, filter_irrigated = FALSE)
+correlation_df <- read.csv(source_data_path("fig11_spatial_correlations_by_class.csv"), stringsAsFactors = FALSE)
+scene_dates    <- sort(unique(as.Date(correlation_df$date)))
+scene_seasons  <- season_of(scene_dates)
 
-# Create correlation matrices for both datasets
-full_results = create_correlation_matrix(plot_data_full)
-zoomed_results = create_correlation_matrix(plot_data_zoomed)
+ync_matrix <- to_matrix(correlation_df[correlation_df$region == "YNC", ], names(CLASS_LABELS), scene_dates)
+cia_matrix <- to_matrix(correlation_df[correlation_df$region == "CIA", ], c("rainfed", "irrigated"), scene_dates)
 
-# Ensure consistent date range across both panels
-common_dates = intersect(full_results$unique_dates, zoomed_results$unique_dates)
+draw_figure <- function() {
+  layout(matrix(seq_len(3), nrow = 3), heights = c(1, 1.36, 0.36))
+  par(las = 1, cex = 1, cex.axis = AXIS_TEXT_CEX, mgp = c(2.6, 0.7, 0))
+  # One metric query keeps centred text in place (see set_base_style()).
+  invisible(strheight("X", units = "inches"))
 
-# Filter matrices to common dates
-full_matrix = full_results$matrix[, colnames(full_results$matrix) %in% common_dates, drop = FALSE]
-zoomed_matrix = zoomed_results$matrix[, colnames(zoomed_results$matrix) %in% common_dates, drop = FALSE]
+  par(mar = c(0.5, 4.2, 2.3, 0.4))
+  draw_panel(ync_matrix, scene_seasons, "(a) YNC", show_dates = FALSE)
+  par(mar = c(6.4, 4.2, 2.3, 0.4))
+  draw_panel(cia_matrix, scene_seasons, "(b) CIA", show_dates = TRUE)
 
-# Reorder columns to match chronologically
-date_order = order(as.Date(common_dates, format = '%d %b %Y'))
-common_dates = common_dates[date_order]
-full_matrix = full_matrix[, common_dates, drop = FALSE]
-zoomed_matrix = zoomed_matrix[, common_dates, drop = FALSE]
-full_matrix = full_matrix[class_order[class_order %in% rownames(full_matrix)], , drop = FALSE]
-zoomed_matrix = zoomed_matrix[class_order[class_order %in% rownames(zoomed_matrix)], , drop = FALSE]
-
-# Create PNG device for saving
-png('/g/data/ym05/agri_drought/figures/SMADI_local/spatial_correlation_dual_panel.png',
-    width = 1400, height = 1100, res = 150)
-
-# Set up layout with different margins for each panel
-layout(matrix(c(1, 2), nrow = 2, ncol = 1), heights = c(1, 1.15))
-
-# Panel 1: Full area analysis (minimal bottom margin, no date labels needed)
-par(family = "Arial", mar = c(1, 4.5, 3, 1), oma = c(6, 0, 2, 0), xpd = FALSE)
-
-n_classes_full = nrow(full_matrix)
-n_dates = ncol(full_matrix)
-
-barplot_full = barplot(full_matrix,
-                       beside = TRUE,
-                       col = class_colors[rownames(full_matrix)],
-                       ylim = c(0, 0.8),
-                       ylab = 'Absolute Spearman Correlation',
-                       names.arg = rep('', n_dates),
-                       cex.lab = 1.1,
-                       las = 1)
-
-# Add grid lines for full area plot
-abline(h = seq(0, 0.8, 0.1), col = 'lightgray', lty = 2, lwd = 0.5)
-
-# Add legend at top of first panel using the same order as the bars
-par(xpd = NA)
-legend('top',
-       legend = unname(class_legend_labels[rownames(full_matrix)]),
-       fill = class_colors[rownames(full_matrix)],
-       bty = 'n',
-       cex = 1.1,
-       ncol = length(rownames(full_matrix)),
-       title = 'Cropland class',
-       inset = c(0, -0.08))
-
-# Panel 2: Zoomed area analysis (larger bottom margin for date labels)
-par(family = "Arial", mar = c(5, 4.5, 1, 1), xpd = FALSE)
-
-n_classes_zoomed = nrow(zoomed_matrix)
-
-barplot_zoomed = barplot(zoomed_matrix,
-                         beside = TRUE,
-                         col = class_colors[rownames(zoomed_matrix)],
-                         ylim = c(0, 0.8),
-                         ylab = 'Absolute Spearman Correlation',
-                         names.arg = rep('', n_dates),
-                         cex.lab = 1.1,
-                         las = 1)
-
-# Add grid lines for zoomed area plot
-abline(h = seq(0, 0.8, 0.1), col = 'lightgray', lty = 2, lwd = 0.5)
-
-# Add x-axis labels aligned with bar groups for the bottom panel
-par(xpd = TRUE)
-date_positions_zoomed = colMeans(barplot_zoomed)
-text(date_positions_zoomed, par('usr')[3] - 0.05,
-     labels = common_dates,
-     srt = 45,
-     adj = c(1, 1),
-     cex = 1.0)
-
-# Add x-axis label in outer margin
-mtext('Date', side = 1, line = 3, cex = 1.1, outer = TRUE)
-
-# Close the device to save the file
-dev.off()
-
-# Print summary information
-cat('Dual-panel plot saved to: /g/data/ym05/agri_drought/figures/SMADI_local/spatial_correlation_dual_panel.png\n')
-cat(sprintf('Number of common dates: %d\n', length(common_dates)))
-cat(sprintf('Date range: %s to %s\n', min(common_dates), max(common_dates)))
-
-# Print summary statistics for both datasets
-cat('\n=== FULL AREA SUMMARY STATISTICS ===\n')
-for (i in 1:nrow(full_matrix)) {
-    class_data = full_matrix[i, ]
-    class_data = class_data[!is.na(class_data)]
-
-    cat(sprintf('%s:\n', rownames(full_matrix)[i]))
-    cat(sprintf('  Mean correlation: %.3f ± %.3f\n', mean(class_data), sd(class_data)))
-    cat(sprintf('  Median correlation: %.3f\n', median(class_data)))
-    cat(sprintf('  Range: %.3f - %.3f\n', min(class_data), max(class_data)))
-    cat(sprintf('  Number of observations: %d\n\n', length(class_data)))
+  # Keys of the cropland classes and of the shaded seasons.
+  par(mar = c(0, 4.2, 0, 0.4))
+  plot.new()
+  plot.window(xlim = c(0, 1), ylim = c(0, 1), xaxs = "i", yaxs = "i")
+  draw_key_row(0.74, "Cropland class", CLASS_LABELS, CLASS_COLOURS, BOX_COLOUR)
+  draw_key_row(0.26, "Austral season", SEASON_LABELS, SEASON_COLOURS, "grey70")
 }
 
-cat('\n=== ZOOMED AREA SUMMARY STATISTICS ===\n')
-for (i in 1:nrow(zoomed_matrix)) {
-    class_data = zoomed_matrix[i, ]
-    class_data = class_data[!is.na(class_data)]
-
-    cat(sprintf('%s:\n', rownames(zoomed_matrix)[i]))
-    cat(sprintf('  Mean correlation: %.3f ± %.3f\n', mean(class_data), sd(class_data)))
-    cat(sprintf('  Median correlation: %.3f\n', median(class_data)))
-    cat(sprintf('  Range: %.3f - %.3f\n', min(class_data), max(class_data)))
-    cat(sprintf('  Number of observations: %d\n\n', length(class_data)))
-}
-
-# Statistical comparison between scales
-cat('\n=== SCALE COMPARISON ANALYSIS ===\n')
-common_classes = intersect(rownames(full_matrix), rownames(zoomed_matrix))
-
-for (class_name in common_classes) {
-    full_data = full_matrix[class_name, ]
-    zoomed_data = zoomed_matrix[class_name, ]
-
-    # Remove NA values
-    full_data = full_data[!is.na(full_data)]
-    zoomed_data = zoomed_data[!is.na(zoomed_data)]
-
-    if (length(full_data) > 1 && length(zoomed_data) > 1) {
-        # Perform two-sample t-test
-        t_test = t.test(full_data, zoomed_data)
-
-        cat(sprintf('%s class comparison:\n', class_name))
-        cat(sprintf('  Full area mean: %.3f\n', mean(full_data)))
-        cat(sprintf('  Zoomed area mean: %.3f\n', mean(zoomed_data)))
-        cat(sprintf('  Difference: %.3f\n', mean(zoomed_data) - mean(full_data)))
-        cat(sprintf('  t-statistic: %.3f\n', t_test$statistic))
-        cat(sprintf('  p-value: %.3f\n', t_test$p.value))
-        cat(sprintf('  95%% CI for difference: [%.3f, %.3f]\n\n',
-                   t_test$conf.int[1], t_test$conf.int[2]))
-    }
-}
+save_png(
+  "fig11_spatial_correlation_by_class.png",
+  width  = DEVICE_WIDTH,
+  height = DEVICE_HEIGHT,
+  res    = DEVICE_RES,
+  draw   = draw_figure
+)
